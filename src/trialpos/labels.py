@@ -92,17 +92,221 @@ def labels_from_top(paths) -> pd.DataFrame:
 
 
 
-# ---------------------------------------------------------------- PR 3 (not implemented yet)
-def cohort(trials: pd.DataFrame) -> pd.DataFrame:
-    """PR 3: Phase 2 (and Phase 1/2) oncology drug/biologic trials with a final status,
-    finished 2005-2019. Uses `condition_ancestors` ("Neoplasms") from data.load_trials()."""
-    raise NotImplementedError("PR 3")
+# ---------------------------------------------------------------- PR 3: Phase 2 -> 3 progression labels
+"""
+Progression labels (the project's main label).
+
+A Phase 2 oncology drug trial counts as a success (1) when one of its NEW drugs later shows up in a
+Phase 3 (or Phase 2/3) oncology trial for an overlapping condition; otherwise 0.
+
+Decisions (see project_notes.md for the reasoning):
+  * Background drugs: a drug that already appeared in an oncology Phase 3 trial BEFORE this trial
+    started is treated as background (chemo backbone, supportive care) and ignored. Trials with no
+    new drug are excluded. background="condition" only treats a drug as background if that earlier
+    Phase 3 was for an overlapping condition (keeps repurposing trials).
+  * Overlap: the two trials share a condition MeSH term, ignoring generic terms like "Neoplasms".
+  * Evidence: Phase 3 and Phase 2/3 trials both count, any status, starting after this trial starts.
+  * Cohort: Phase 2 plus Phase 1/2 (flagged in `is_phase12`), drug or biologic, oncology, final status
+    (Completed / Terminated / Withdrawn), primary completion 2005-2019.
+  * Placebo, standard-of-care and similar non-drug names are dropped before matching.
+"""
+from collections import defaultdict
+
+COHORT_PHASES = ("Phase 2", "Phase 1/Phase 2")
+EVIDENCE_PHASES = ("Phase 3", "Phase 2/Phase 3")
+FINAL_STATUSES = ("Completed", "Terminated", "Withdrawn")
+DRUG_TYPES = ("Drug", "Biological")
+
+# condition terms too broad to show two trials target the same cancer
+GENERIC_CONDITION_TERMS = {
+    "neoplasms", "neoplasm metastasis", "neoplasms, second primary", "neoplastic processes",
+    "carcinoma", "adenocarcinoma", "recurrence", "disease", "syndrome", "neoplasm, residual",
+    "neoplasms, multiple primary", "tumors", "cancer", "solid tumor", "solid tumors",
+}
+# intervention names / MeSH terms that are not a drug being tested
+NON_DRUG_TERMS = {
+    "placebo", "placebos", "saline", "normal saline", "sodium chloride", "vehicle", "sham",
+    "standard of care", "standard-of-care", "soc", "usual care", "best supportive care", "supportive care",
+    "observation", "watchful waiting", "no intervention", "no treatment", "control",
+    "chemotherapy", "standard chemotherapy", "combination chemotherapy", "radiotherapy", "radiation",
+    "radiation therapy", "surgery", "investigator's choice", "physician's choice", "treatment of physician's choice",
+    "laboratory biomarker analysis", "pharmacological study", "pharmacokinetic study",
+    "quality-of-life assessment", "questionnaire administration", "biospecimen collection",
+}
+_ONCOLOGY_RE = re.compile(r"cancer|carcinom|neoplas|tumou?r|lymphom|leukemi|leukaemi|melanom|myelom|sarcom|"
+                          r"gliom|glioblastom|blastoma|mesotheliom|malignan|metasta", re.I)
+_DOSE_RE = re.compile(r"\b\d+(\.\d+)?\s*(mg|mcg|ug|µg|g|ml|mg/kg|mg/m2|mg/m²|iu|units?|%)\b", re.I)
+_FORM_WORDS = re.compile(r"\b(tablets?|capsules?|injections?|infusions?|oral|intravenous|iv|subcutaneous|sc|po|"
+                         r"dose|doses|dosing|high|low|arm|cohort|regimen|therapy|treatment|hydrochloride|hcl|"
+                         r"sodium|mesylate|sulfate|acetate|citrate|maleate|tartrate|phosphate)\b", re.I)
 
 
-def progression_labels(trials: pd.DataFrame, cohort_df: pd.DataFrame) -> pd.DataFrame:
-    """PR 3: label 1 if a cohort trial's drug appears in a later Phase 3 (or 2/3) oncology trial
-    for an overlapping condition. Returns nctid, label, label_source, matched_phase3_nct."""
-    raise NotImplementedError("PR 3")
+def _lower_set(items):
+    return {str(x).strip().lower() for x in (items if isinstance(items, (list, tuple, set, np.ndarray)) else []) if str(x).strip()}
+
+
+def clean_drug_name(name: str) -> set:
+    """'Pembrolizumab (MK-3475) 200 mg IV' -> {'pembrolizumab', 'mk-3475'}; combos split on + / and / with."""
+    if not name:
+        return set()
+    t = name.lower()
+    pieces = re.split(r"[()\[\]+/;,]|\band\b|\bwith\b|\bplus\b|\bvs\.?\b|\bversus\b", t)
+    out = set()
+    for p in pieces:
+        p = _FORM_WORDS.sub(" ", _DOSE_RE.sub(" ", p))
+        p = re.sub(r"[^a-z0-9\- ]", " ", p)
+        p = re.sub(r"\s+", " ", p).strip(" -")
+        if len(p) >= 3 and p not in NON_DRUG_TERMS and not p.isdigit():
+            out.add(p)
+    return out
+
+
+def drug_keys(row) -> set:
+    """Identity keys for a trial's drugs: intervention MeSH terms plus cleaned Drug/Biological names."""
+    keys = {k for k in _lower_set(row.get("intervention_mesh_terms")) if k not in NON_DRUG_TERMS}
+    for iv in row.get("interventions") if isinstance(row.get("interventions"), (list, np.ndarray)) else []:
+        if isinstance(iv, dict) and iv.get("type") in DRUG_TYPES:
+            keys |= clean_drug_name(iv.get("name", ""))
+    return keys
+
+
+def condition_keys(row) -> set:
+    """Specific condition terms (MeSH, else raw condition text), without generic terms like 'Neoplasms'."""
+    terms = _lower_set(row.get("conditions_mesh_terms")) or _lower_set(row.get("conditions"))
+    return {t for t in terms if t not in GENERIC_CONDITION_TERMS}
+
+
+def is_oncology(row) -> bool:
+    anc = _lower_set(row.get("condition_ancestors")) | _lower_set(row.get("conditions_mesh_terms"))
+    if anc:
+        return "neoplasms" in anc or any("neoplasm" in a for a in anc)
+    return any(_ONCOLOGY_RE.search(str(c)) for c in (row.get("conditions") or []))   # no MeSH: keyword fallback
+
+
+def _has_drug(types) -> bool:
+    return any(t in DRUG_TYPES for t in (types if isinstance(types, (list, tuple, set, np.ndarray)) else []))
+
+
+def _end_date(df):
+    col = df["primary_completion_date"] if "primary_completion_date" in df else df["completion_date"]
+    return col.fillna(df["completion_date"])
+
+
+def cohort(trials: pd.DataFrame, start_year=2005, end_year=2019, include_phase12=True, return_funnel=False):
+    """Phase 2 (+ Phase 1/2) oncology drug/biologic trials with a final status that finished in the window."""
+    phases = COHORT_PHASES if include_phase12 else ("Phase 2",)
+    steps = [("all interventional Phase 1-3 trials", pd.Series(True, index=trials.index))]
+    steps.append(("Phase 2" + (" or Phase 1/2" if include_phase12 else ""), trials["phase"].isin(phases)))
+    steps.append(("drug or biologic intervention", trials["intervention_types"].map(_has_drug)))
+    steps.append(("oncology condition", None))          # computed only on rows still in the cohort (speed)
+    steps.append(("final status (completed, terminated, withdrawn)", trials["overall_status"].isin(FINAL_STATUSES)))
+    end = _end_date(trials)
+    steps.append((f"finished {start_year}-{end_year}", end.dt.year.between(start_year, end_year) & trials["start_date"].notna()))
+    mask, funnel = pd.Series(True, index=trials.index), []
+    for name, m in steps:
+        if m is None:
+            m = pd.Series(False, index=trials.index)
+            if mask.any():
+                m[mask] = trials[mask].apply(is_oncology, axis=1).astype(bool)
+        mask &= m.fillna(False).astype(bool)
+        funnel.append({"step": name, "n_trials": int(mask.sum())})
+    out = trials[mask].copy()
+    out["is_phase12"] = out["phase"].eq("Phase 1/Phase 2")
+    return (out, pd.DataFrame(funnel)) if return_funnel else out
+
+
+def evidence_trials(trials: pd.DataFrame) -> pd.DataFrame:
+    """Phase 3 and Phase 2/3 oncology drug trials (any status) used as evidence of advancing."""
+    m = (trials["phase"].isin(EVIDENCE_PHASES) & trials["intervention_types"].map(_has_drug)
+         & trials["start_date"].notna())
+    ev = trials[m]
+    return ev[ev.apply(is_oncology, axis=1)].copy()
+
+
+def progression_labels(trials: pd.DataFrame, cohort_df: pd.DataFrame | None = None,
+                       background: str = "any_oncology", **cohort_kwargs) -> pd.DataFrame:
+    """Label each cohort trial by whether one of its new drugs reached Phase 3 for an overlapping condition.
+
+    background: "any_oncology" (default) treats a drug as background if it appeared in ANY earlier
+                oncology Phase 3; "condition" only if that earlier Phase 3 shared a condition.
+    Returns nctid, label (1/0/NaN), label_source, label_reason, matched_phase3_nct, years_to_phase3,
+    new_drugs, background_drugs, is_phase12.
+    """
+    if background not in ("any_oncology", "condition"):
+        raise ValueError("background must be 'any_oncology' or 'condition'")
+    co = cohort(trials, **cohort_kwargs) if cohort_df is None else cohort_df
+    ev = evidence_trials(trials)
+
+    # index evidence trials by drug key: key -> [(start, condition set, nctid)]
+    index = defaultdict(list)
+    for _, r in ev.iterrows():
+        conds = condition_keys(r)
+        for k in drug_keys(r):
+            index[k].append((r["start_date"], conds, r["nctid"]))
+    for k in index:
+        index[k].sort(key=lambda x: x[0])
+
+    rows = []
+    for _, r in co.iterrows():
+        start, conds, keys = r["start_date"], condition_keys(r), drug_keys(r)
+        if not keys:
+            rows.append(dict(nctid=r["nctid"], label=np.nan, label_reason="excluded:no_drug_names",
+                             new_drugs="", background_drugs=""))
+            continue
+        new, bg = set(), set()
+        for k in keys:
+            earlier = [e for e in index.get(k, []) if e[0] < start and e[2] != r["nctid"]]
+            if background == "condition":
+                earlier = [e for e in earlier if e[1] & conds]
+            (bg if earlier else new).add(k)
+        if not new:
+            rows.append(dict(nctid=r["nctid"], label=np.nan, label_reason="excluded:no_new_drug",
+                             new_drugs="", background_drugs="; ".join(sorted(bg))))
+            continue
+        hits = [e for k in new for e in index.get(k, []) if e[0] > start and e[2] != r["nctid"] and (e[1] & conds)]
+        first = min(hits, key=lambda e: e[0]) if hits else None
+        rows.append(dict(
+            nctid=r["nctid"], label=1 if first else 0,
+            label_reason="advanced_to_phase3" if first else "no_later_phase3",
+            matched_phase3_nct=first[2] if first else None,
+            years_to_phase3=round((first[0] - start).days / 365.25, 1) if first else np.nan,
+            new_drugs="; ".join(sorted(new)), background_drugs="; ".join(sorted(bg))))
+
+    out = pd.DataFrame(rows)
+    out["label_source"] = "progression"
+    out = out.merge(co[["nctid", "is_phase12"]], on="nctid", how="left")
+    cols = ["nctid", "label", "label_source", "label_reason", "matched_phase3_nct", "years_to_phase3",
+            "new_drugs", "background_drugs", "is_phase12"]
+    return out.reindex(columns=cols)
+
+
+def label_report(trials: pd.DataFrame, lab: pd.DataFrame, heuristic: pd.DataFrame | None = None, seed: int = 0):
+    """Summary tables for the PR / notes: reasons, base rate by start year, agreement with heuristic labels,
+    and a 10 + 10 spot-check sample."""
+    d = lab.merge(trials[["nctid", "start_date", "brief_title", "lead_sponsor", "overall_status"]], on="nctid", how="left")
+    labeled = d.dropna(subset=["label"])
+    rep = {
+        "reasons": lab["label_reason"].value_counts().to_frame("n_trials"),
+        "base_rate": round(float(labeled["label"].mean()), 3) if len(labeled) else float("nan"),
+        "n_labeled": int(len(labeled)),
+        "by_start_year": labeled.groupby(labeled["start_date"].dt.year)["label"].agg(n="count", success_rate="mean").round(3),
+        "by_phase12": labeled.groupby("is_phase12")["label"].agg(n="count", success_rate="mean").round(3),
+        "by_status": labeled.groupby("overall_status")["label"].agg(n="count", success_rate="mean").round(3),
+        # how long advancing drugs took to reach Phase 3: checks whether the 2019 cutoff leaves enough time
+        "years_to_phase3": labeled.loc[labeled.label == 1, "years_to_phase3"].describe(
+            percentiles=[.25, .5, .75, .9]).round(1).to_frame("years_to_phase3"),
+    }
+    if heuristic is not None:
+        h = heuristic[["nctid", "label"]].rename(columns={"label": "heuristic_label"})
+        both = labeled.drop(columns=["heuristic_label", "heuristic_reason"], errors="ignore").merge(h, on="nctid", how="left")
+        rep["vs_heuristic"] = pd.crosstab(both["label"], both["heuristic_label"].fillna(-1).astype(int)
+                                          .map({0: "heuristic 0", 1: "heuristic 1", -1: "heuristic excluded"}),
+                                          margins=True)
+    cols = ["nctid", "label", "brief_title", "new_drugs", "matched_phase3_nct", "years_to_phase3", "lead_sponsor"]
+    pos, neg = labeled[labeled.label == 1], labeled[labeled.label == 0]
+    rep["spot_check"] = pd.concat([pos.sample(min(10, len(pos)), random_state=seed),
+                                   neg.sample(min(10, len(neg)), random_state=seed)])[cols]
+    return rep
 
 
 def attach_labels(trials: pd.DataFrame, lab: pd.DataFrame, phase: str | None = None) -> pd.DataFrame:

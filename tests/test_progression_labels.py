@@ -1,0 +1,115 @@
+"""Hand-built trials covering each labeling rule. Run: python tests/test_progression_labels.py"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import numpy as np
+import pandas as pd
+
+from trialpos import labels as L
+
+LUNG = (["Carcinoma, Non-Small-Cell Lung", "Lung Neoplasms"], ["Neoplasms", "Lung Diseases"])
+BREAST = (["Breast Neoplasms"], ["Neoplasms", "Breast Diseases"])
+
+
+def trial(nct, phase, start, drugs, cond=LUNG, status="Completed", end=None, mesh_drugs=(), types=("Drug",)):
+    start = pd.Timestamp(start)
+    return {
+        "nctid": nct, "phase": phase, "overall_status": status, "study_type": "Interventional",
+        "start_date": start, "completion_date": pd.Timestamp(end) if end else start + pd.DateOffset(years=2),
+        "primary_completion_date": pd.Timestamp(end) if end else start + pd.DateOffset(years=2),
+        "interventions": [{"type": types[0], "name": d} for d in drugs],
+        "intervention_types": sorted(set(types)), "intervention_names": list(drugs),
+        "intervention_mesh_terms": list(mesh_drugs), "conditions": [c for c in cond[0]],
+        "conditions_mesh_terms": list(cond[0]), "condition_ancestors": list(cond[1]),
+        "brief_title": nct, "lead_sponsor": "x",
+    }
+
+
+ROWS = [
+    # 1. new drug X, later Phase 3 in lung -> 1
+    trial("P2_X", "Phase 2", "2010-01-01", ["Drug X 100 mg"]),
+    trial("P3_X", "Phase 3", "2013-01-01", ["drug x"]),
+    # 2. new drug Y, never reaches Phase 3 -> 0
+    trial("P2_Y", "Phase 2", "2010-01-01", ["Drug Y"]),
+    # 3. Y2 reaches Phase 3 only in breast cancer -> 0 (no condition overlap)
+    trial("P2_Y2", "Phase 2", "2010-01-01", ["Drug Y2"]),
+    trial("P3_Y2_breast", "Phase 3", "2012-01-01", ["Drug Y2"], cond=BREAST),
+    # 4. Z + cisplatin; cisplatin already in lung Phase 3 (2005) and again later; Z never -> 0
+    trial("P3_cis_old", "Phase 3", "2005-01-01", ["Cisplatin"]),
+    trial("P2_Z_cis", "Phase 2", "2010-01-01", ["Drug Z", "Cisplatin"]),
+    trial("P3_cis_new", "Phase 3", "2014-01-01", ["Cisplatin"]),
+    # 5. only background drug -> excluded
+    trial("P2_cis_only", "Phase 2", "2011-01-01", ["Cisplatin 75 mg/m2"]),
+    # 6. placebo + W, later Phase 3 of W -> 1 (placebo ignored)
+    trial("P2_W", "Phase 2", "2010-01-01", ["Placebo", "Drug W"]),
+    trial("P3_W", "Phase 2/Phase 3", "2012-06-01", ["Drug W"]),
+    # 7. V already in a breast Phase 3 before; lung Phase 2 -> excluded under any_oncology,
+    #    new drug under "condition" (and a later lung Phase 3 makes it 1)
+    trial("P3_V_breast", "Phase 3", "2008-01-01", ["Drug V"], cond=BREAST),
+    trial("P2_V_lung", "Phase 2", "2010-01-01", ["Drug V"]),
+    trial("P3_V_lung", "Phase 3", "2013-01-01", ["Drug V"]),
+    # 8-10. not in cohort: non-oncology, still recruiting, finished after 2019
+    trial("P2_diabetes", "Phase 2", "2010-01-01", ["Drug D"], cond=(["Diabetes Mellitus, Type 2"], ["Metabolic Diseases"])),
+    trial("P2_recruiting", "Phase 2", "2018-01-01", ["Drug R"], status="Recruiting"),
+    trial("P2_late", "Phase 2", "2019-01-01", ["Drug L"], end="2021-03-01"),
+    # 11. Phase 1/2 included and flagged; MeSH match despite different names (MK-3475 vs Keytruda)
+    trial("P12_pembro", "Phase 1/Phase 2", "2010-01-01", ["MK-3475"], mesh_drugs=["Pembrolizumab"]),
+    trial("P3_pembro", "Phase 3", "2014-01-01", ["Keytruda"], mesh_drugs=["Pembrolizumab"]),
+    # 12. shared condition only via generic "Neoplasms" -> no overlap -> 0
+    trial("P2_G", "Phase 2", "2010-01-01", ["Drug G"], cond=(["Neoplasms", "Lung Neoplasms"], ["Neoplasms"])),
+    trial("P3_G", "Phase 3", "2013-01-01", ["Drug G"], cond=(["Neoplasms", "Breast Neoplasms"], ["Neoplasms"])),
+    # 13. Phase 3 of the same drug that started BEFORE the Phase 2 is not evidence of advancing from it
+    trial("P3_H_first", "Phase 3", "2009-01-01", ["Drug H"], cond=BREAST),
+    trial("P2_H", "Phase 2", "2010-01-01", ["Drug H"], cond=BREAST),
+]
+TRIALS = pd.DataFrame(ROWS)
+
+
+def get(lab, nct):
+    return lab.set_index("nctid").loc[nct]
+
+
+def test_cohort():
+    co, funnel = L.cohort(TRIALS, return_funnel=True)
+    ids = set(co.nctid)
+    assert {"P2_X", "P2_Y", "P2_Z_cis", "P2_W", "P12_pembro", "P2_V_lung"} <= ids
+    assert not ids & {"P2_diabetes", "P2_recruiting", "P2_late", "P3_X", "P3_W"}
+    assert bool(co.set_index("nctid").loc["P12_pembro", "is_phase12"])
+    assert funnel.n_trials.is_monotonic_decreasing
+
+
+def test_labels_default():
+    lab = L.progression_labels(TRIALS)
+    assert get(lab, "P2_X").label == 1 and get(lab, "P2_X").matched_phase3_nct == "P3_X"
+    assert get(lab, "P2_X").years_to_phase3 == 3.0
+    assert get(lab, "P2_Y").label == 0
+    assert get(lab, "P2_Y2").label == 0                                   # Phase 3 only in breast
+    z = get(lab, "P2_Z_cis")
+    assert z.label == 0 and z.new_drugs == "drug z" and z.background_drugs == "cisplatin"
+    assert np.isnan(get(lab, "P2_cis_only").label) and get(lab, "P2_cis_only").label_reason == "excluded:no_new_drug"
+    assert get(lab, "P2_W").label == 1 and "placebo" not in get(lab, "P2_W").new_drugs
+    assert np.isnan(get(lab, "P2_V_lung").label)                         # V was in an earlier breast Phase 3
+    assert get(lab, "P12_pembro").label == 1 and get(lab, "P12_pembro").matched_phase3_nct == "P3_pembro"
+    assert get(lab, "P2_G").label == 0                                    # only "Neoplasms" in common
+    assert np.isnan(get(lab, "P2_H").label)                               # H already in Phase 3 before
+
+
+def test_labels_condition_background():
+    lab = L.progression_labels(TRIALS, background="condition")
+    v = get(lab, "P2_V_lung")
+    assert v.label == 1 and v.matched_phase3_nct == "P3_V_lung"          # breast Phase 3 no longer background
+    assert get(lab, "P2_Z_cis").background_drugs == "cisplatin"          # earlier LUNG Phase 3 still is
+
+
+def test_report():
+    lab = L.progression_labels(TRIALS)
+    rep = L.label_report(TRIALS, lab)
+    assert rep["n_labeled"] == int(lab.label.notna().sum())
+    assert 0 < rep["base_rate"] < 1 and len(rep["spot_check"]) > 0
+
+
+if __name__ == "__main__":
+    test_cohort(); test_labels_default(); test_labels_condition_background(); test_report()
+    print("progression label tests passed")

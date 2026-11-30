@@ -11,7 +11,8 @@ modules with identical behavior. The new cohort, Phase 2 → 3 labels and probab
 ```
 src/trialpos/
   data.py       ClinicalTrials.gov API v2 download (resumable), JSON/XML parsing, load_trials() cache
-  labels.py     heuristic_labels(), labels_from_top(), attach_labels(); cohort() and progression_labels() in PR 3
+  labels.py     cohort(), progression_labels() (main Phase 2 -> 3 label), label_report();
+                Daniel's heuristic_labels(), labels_from_top(), attach_labels()
   features.py   build_features() (start-time features only), encode()
   split.py      make_split(): temporal or random split, train-only encoding and scaling
   models.py     model_specs(), run_models(): GridSearchCV, refit on full train
@@ -21,7 +22,9 @@ src/trialpos/
 notebooks/
   run_pipeline.ipynb                         end-to-end runner (the one we submit)
   reference/trial_success_prediction_v4.ipynb  Daniel's original notebook, for comparison
+scripts/build_labels.py                      builds cohort_labels.parquet + label_report/ in the data folder
 tests/smoke_test.py                          fast check on synthetic data
+tests/test_progression_labels.py             hand-built trials covering each labeling rule
 ```
 
 ## Data
@@ -33,6 +36,8 @@ Data never goes in git. It lives in the shared Google Drive folder `trial_work/`
 | `api_studies.part*.jsonl.gz`, `api_studies.state.json` | Raw API download (interventional Phase 1–3) |
 | `trials_api.pkl` | Daniel's parsed table (do not overwrite) |
 | `trials_api_v2.pkl` | Parsed table from this repo; adds MeSH ancestors and primary completion date |
+| `cohort_labels.parquet` | Phase 2 oncology cohort with progression labels (from `scripts/build_labels.py`) |
+| `label_report/` | Funnel, base rate by year, agreement with heuristic labels, spot-check sample |
 
 Add the shared folder to your own Drive with **Add shortcut to My Drive** so Colab sees it at
 `/content/drive/MyDrive/trial_work`. `load_trials()` reuses the download if it is complete and only parses it.
@@ -47,9 +52,20 @@ If the repo is private, clone with a GitHub personal access token or make the re
 
 ```bash
 pip install -r requirements.txt
-python tests/smoke_test.py          # about 5 seconds, synthetic data
+python tests/smoke_test.py                  # about 5 seconds, synthetic data
+python tests/test_progression_labels.py     # labeling rules on hand-built trials
 jupyter notebook notebooks/run_pipeline.ipynb
 ```
+
+## Building the labels
+
+```bash
+# Colab (after mounting Drive):  !python scripts/build_labels.py --work-dir /content/drive/MyDrive/trial_work
+python scripts/build_labels.py --work-dir <path to trial_work>
+```
+
+It parses the raw download into `trials_api_v2.pkl` on first use, then writes `cohort_labels.parquet` and
+`label_report/`. In the runner notebook, set `LABELS = "progression"` to model on these labels.
 
 ## Working rules
 
