@@ -23,7 +23,7 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 
-from .labels import COHORT_PHASES, EVIDENCE_PHASES, condition_keys, drug_keys, is_oncology
+from .labels import COHORT_PHASES, EVIDENCE_PHASES, build_alias_map, condition_keys, drug_keys, is_oncology
 
 HISTORY_COLUMNS = ["sponsor_prior_trials", "sponsor_prior_phase3", "sponsor_prior_onc_phase2",
                    "drug_prior_trials", "drug_prior_phase2", "drug_years_since_first",
@@ -65,12 +65,15 @@ class _Timeline:
         return None if arr is None or len(arr) == 0 else pd.Timestamp(arr[0])
 
 
-def history_features(trials: pd.DataFrame, cohort_df: pd.DataFrame, lab: pd.DataFrame | None = None) -> pd.DataFrame:
+def history_features(trials: pd.DataFrame, cohort_df: pd.DataFrame, lab: pd.DataFrame | None = None,
+                     alias: dict | None = None) -> pd.DataFrame:
     """Compute HISTORY_COLUMNS for each cohort trial from the whole registry table `trials`.
 
     lab: progression_labels() output; its `new_drugs` decide which drugs count (background drugs like
     cisplatin would otherwise dominate the drug counts). Without it, all of the trial's drugs are used.
+    alias: name -> MeSH aliases (default: learned from `trials`, same as progression_labels()).
     """
+    alias = build_alias_map(trials) if alias is None else alias
     t = trials[trials["start_date"].notna()]
     is_p3 = t["phase"].isin(EVIDENCE_PHASES).values
     is_p2 = t["phase"].isin(COHORT_PHASES).values
@@ -86,7 +89,7 @@ def history_features(trials: pd.DataFrame, cohort_df: pd.DataFrame, lab: pd.Data
             sp_p3.add(sp, d)
         if is_p2[i] and onc[i]:
             sp_onc2.add(sp, d)
-        for k in drug_keys(r):
+        for k in drug_keys(r, alias):
             dr_all.add(k, d)
             if is_p2[i]:
                 dr_p2.add(k, d)
@@ -105,7 +108,7 @@ def history_features(trials: pd.DataFrame, cohort_df: pd.DataFrame, lab: pd.Data
     rows = []
     for _, r in cohort_df.iterrows():
         d, sp = r["start_date"], normalize_sponsor(r.get("lead_sponsor"))
-        drugs = new_drugs.get(r["nctid"]) or sorted(drug_keys(r))
+        drugs = new_drugs.get(r["nctid"]) or sorted(drug_keys(r, alias))
         conds = condition_keys(r)
         firsts = [f for f in (dr_all.first(k) for k in drugs) if f is not None and f < d]
         rows.append({

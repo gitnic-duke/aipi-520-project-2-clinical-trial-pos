@@ -70,6 +70,11 @@ jupyter notebook notebooks/run_pipeline.ipynb
 python scripts/build_labels.py --work-dir <path to trial_work>
 ```
 
+Labels use a 7-year window (`--horizon 7`): a drug counts as advanced only if a matching Phase 3 started
+within 7 years of the Phase 2 trial, and only trials started at least 7 years ago are in the cohort.
+Drug names are normalized and mapped to MeSH terms with aliases learned from single-drug trials
+(saved to `label_report/drug_aliases.csv`).
+
 It parses the raw download into `trials_api_v2.pkl` on first use, then writes `cohort_labels.parquet`,
 `history_features.parquet` and `label_report/`. It downloads CTO's Phase 2 labels from Hugging Face for
 comparison (`--no-cto` to skip, `--cto PATH` for a local copy). In the runner notebook, set

@@ -51,7 +51,7 @@ def test_history_features():
     co = L.cohort(TRIALS)
     lab = L.progression_labels(TRIALS, cohort_df=co)
     t = lab.set_index("nctid").loc["TARGET"]
-    assert t.label == 1 and t.new_drugs == "drug x" and t.background_drugs == "cisplatin"
+    assert t.label == 1 and t.new_drugs == "drugx" and t.background_drugs == "cisplatin"
     h = H.history_features(TRIALS, co, lab).set_index("nctid").loc["TARGET"]
     assert h.sponsor_prior_trials == 3            # Acme P2, Acme P3, Acme diabetes P1 (not same-day/later)
     assert h.sponsor_prior_phase3 == 1
@@ -72,9 +72,12 @@ def test_cto_and_agreement_and_handcheck():
     lab = L.progression_labels(TRIALS, cohort_df=co)
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "phase2_CTO_rf.csv"
-        pd.DataFrame({"nct_id": ["TARGET", "ACME_P2_old", "ZZZ"], "labels": [0, 1, 1]}).to_csv(p, index=False)
+        pd.DataFrame({"nct_id": ["TARGET", "ACME_P2_old", "ZZZ", "X_P2_other"], "linkage": [0, 1, 1, -1],
+                      "pred_proba": [0.9, 0.2, 0.7, 0.4]}).to_csv(p, index=False)
         cto = L.cto_labels(str(p))
-    assert set(cto.columns) == {"nctid", "cto_label"}
+    assert set(cto.columns) == {"nctid", "cto_label", "cto_score_label"}
+    assert cto.set_index("nctid").cto_label.isna()["X_P2_other"]                 # -1 = unknown -> NaN
+    assert L.agreement(lab, cto, "cto_score_label")["n_overlap"] == 3
     ag = L.agreement(lab, cto, "cto_label")
     assert ag["n_overlap"] == 2 and ag["agreement"] == 0.0    # TARGET (ours 1, CTO 0), ACME_P2_old (ours 0, CTO 1)
     lab2 = lab.merge(cto, on="nctid", how="left")
