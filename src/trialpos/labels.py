@@ -316,3 +316,72 @@ def attach_labels(trials: pd.DataFrame, lab: pd.DataFrame, phase: str | None = N
     if phase:
         df = df[df.phase == phase]
     return df.reset_index(drop=True)
+
+
+# ---------------------------------------------------------------- PR 5: label checks
+CTO_PHASE2_URL = "https://huggingface.co/datasets/chufangao/CTO/raw/main/phase2_CTO_rf.csv"
+
+
+def cto_labels(path_or_url: str = CTO_PHASE2_URL) -> pd.DataFrame:
+    """Load CTO's labels (Gao et al.) as nctid, cto_label.
+
+    The CTO page doesn't document the CSV's columns, so the ID and label columns are detected:
+    ID = nct_id / nctid; label = label / labels / outcome, else a probability column thresholded at 0.5.
+    Prints the columns it found so a human can confirm.
+    """
+    raw = pd.read_csv(path_or_url)
+    cols = {c.lower(): c for c in raw.columns}
+    id_col = next((cols[c] for c in ("nct_id", "nctid", "nct") if c in cols), None)
+    lab_col = next((cols[c] for c in ("label", "labels", "outcome", "y") if c in cols), None)
+    prob_col = next((cols[c] for c in ("pred_proba", "proba", "prob", "score") if c in cols), None)
+    print(f"CTO columns: {list(raw.columns)} -> id={id_col!r}, label={lab_col!r}, prob={prob_col!r}")
+    if id_col is None or (lab_col is None and prob_col is None):
+        raise ValueError("couldn't find the NCT ID and label columns in the CTO file; check the printout above")
+    lab = raw[lab_col] if lab_col else (raw[prob_col] >= 0.5).astype(int)
+    out = pd.DataFrame({"nctid": raw[id_col].astype(str), "cto_label": pd.to_numeric(lab, errors="coerce")})
+    return out.dropna().drop_duplicates("nctid", keep="last")
+
+
+def agreement(lab: pd.DataFrame, other: pd.DataFrame, other_col: str) -> dict:
+    """Overlap size, agreement rate and crosstab between our labels and another label set."""
+    both = lab.dropna(subset=["label"])[["nctid", "label"]].merge(other[["nctid", other_col]], on="nctid")
+    both = both.dropna(subset=[other_col])
+    if both.empty:
+        return {"n_overlap": 0, "agreement": float("nan"), "crosstab": pd.DataFrame()}
+    return {"n_overlap": int(len(both)),
+            "agreement": round(float((both["label"] == both[other_col]).mean()), 3),
+            "crosstab": pd.crosstab(both["label"].astype(int).rename("ours"),
+                                    both[other_col].astype(int).rename(other_col), margins=True)}
+
+
+def handcheck_sample(lab: pd.DataFrame, trials: pd.DataFrame, n_pos=15, n_neg=15, n_disagree=10, seed=0):
+    """A sheet for manual checking: positives, negatives, and trials where we disagree with the heuristic
+    (or CTO) labels. Includes registry links and blank columns for the checker."""
+    d = lab.dropna(subset=["label"]).merge(
+        trials[["nctid", "brief_title", "lead_sponsor", "overall_status", "start_date", "conditions"]],
+        on="nctid", how="left")
+    other = "cto_label" if "cto_label" in d else ("heuristic_label" if "heuristic_label" in d else None)
+    parts, used = [], set()
+
+    def take(frame, k, why):
+        frame = frame[~frame.nctid.isin(used)]
+        s = frame.sample(min(k, len(frame)), random_state=seed).assign(why_sampled=why)
+        used.update(s.nctid)
+        parts.append(s)
+
+    if other:
+        take(d[d[other].notna() & (d[other] != d["label"])], n_disagree, f"disagrees with {other}")
+    take(d[d.label == 1], n_pos, "positive")
+    take(d[d.label == 0], n_neg, "negative")
+    out = pd.concat(parts, ignore_index=True)
+    out["trial_link"] = "https://clinicaltrials.gov/study/" + out["nctid"]
+    out["phase3_link"] = np.where(out["matched_phase3_nct"].notna(),
+                                  "https://clinicaltrials.gov/study/" + out["matched_phase3_nct"].astype(str), "")
+    out["conditions"] = out["conditions"].map(lambda c: "; ".join(c) if isinstance(c, (list, np.ndarray)) else c)
+    out["correct (y/n)"] = ""
+    out["error type"] = ""      # e.g. renamed drug, background drug slipped through, wrong cancer, Phase 3 abroad
+    out["notes"] = ""
+    keep = ["why_sampled", "nctid", "trial_link", "label", other, "brief_title", "conditions", "new_drugs",
+            "background_drugs", "matched_phase3_nct", "phase3_link", "years_to_phase3", "lead_sponsor",
+            "overall_status", "correct (y/n)", "error type", "notes"]
+    return out[[c for c in keep if c and c in out]]
