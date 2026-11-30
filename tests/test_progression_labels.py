@@ -130,6 +130,14 @@ def test_alias_map():
     assert L.clean_drug_name("Incomplete Freund's Adjuvant") == set()
     assert L.clean_drug_name("Therapeutic Allogeneic Lymphocytes") == set()
     assert L._mesh_drug_keys({"intervention_mesh_terms": ["Immunoenzyme Techniques", "Panobinostat"]}) == {"panobinostat"}
+    # regimen names and supportive items are not drugs under test
+    assert L.clean_drug_name("mFOLFOX6") == set() and L.clean_drug_name("R-CHOP") == set()
+    assert L.clean_drug_name("FOLFIRINOX") == set() and L.clean_drug_name("Plerixafor") == set()
+    assert L.clean_drug_name("Donor Lymphocyte Infusion") == set()
+    assert L.clean_drug_name("Xeloda") == {"xeloda"}                     # capecitabine brand is a drug, not XELOX
+    # manual aliases apply to MeSH keys too
+    row = {"intervention_mesh_terms": ["AZD 6244"], "interventions": [{"type": "Drug", "name": "130-nm Albumin-bound Paclitaxel"}]}
+    assert L.drug_keys(row, alias) == {"selumetinib", "albuminboundpaclitaxel"}
 
 
 def test_labels_condition_background():

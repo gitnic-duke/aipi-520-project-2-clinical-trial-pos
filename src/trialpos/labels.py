@@ -141,6 +141,18 @@ NON_DRUG_TERMS = {
     "thymoglobulin", "antithymocyte globulin", "anti-thymocyte globulin", "antilymphocyte serum",
     "diphenhydramine", "acetaminophen", "famotidine", "ranitidine", "cimetidine", "hydrocortisone",
     "dexamethasone", "methylprednisolone",
+    # added after the second run
+    "plerixafor", "donor lymphocyte", "donor lymphocytes", "donor lymphocyte infusions",
+}
+# chemotherapy regimen names (built from established drugs; matching on them links unrelated trials)
+_REGIMEN_RE = re.compile(r"^(m)?folf|^xel(ox|iri)$|^cape?ox$|chop\d*$|^r?cvp$|^abvd|beacopp|^r?ice$|^r?dhap|"
+                         r"^r?gemox|^flot\d*$|^hypercvad|^(dd)?mvac$|^codoxm|^bep$|^vip$|^tpf$|^ec[fx]$|^eo[fx]$|"
+                         r"^fec\d*$|^tac$|^cmf$|^vac$|^vdc$|^ivac$")
+# hand-written aliases for names whose own MeSH term is the alias (so they can't be learned)
+MANUAL_ALIASES = {
+    "130nmalbuminboundpaclitaxel": "albuminboundpaclitaxel", "nabpaclitaxel": "albuminboundpaclitaxel",
+    "abi007": "albuminboundpaclitaxel", "paclitaxelalbuminstabilizednanoparticleformulation": "albuminboundpaclitaxel",
+    "azd6244": "selumetinib", "arry142886": "selumetinib",
 }
 # MeSH terms for procedures and lab methods (they show up in the intervention MeSH list)
 _NON_DRUG_RE = re.compile(r"technique|chain reaction|analysis|assay|imaging|tomography|cytometry|biopsy|"
@@ -167,7 +179,8 @@ _NON_DRUG_KEYS = {norm_key(t) for t in NON_DRUG_TERMS}
 
 
 def _is_drug_key(k: str, original: str = "") -> bool:
-    return len(k) >= 3 and not k.isdigit() and k not in _NON_DRUG_KEYS and not _NON_DRUG_RE.search(original or k)
+    return (len(k) >= 3 and not k.isdigit() and k not in _NON_DRUG_KEYS
+            and not _NON_DRUG_RE.search(original or k) and not _REGIMEN_RE.search(k))
 
 
 def _lower_set(items):
@@ -207,7 +220,8 @@ def _name_drug_keys(row) -> set:
 def build_alias_map(trials: pd.DataFrame, min_count: int = 2, min_share: float = 0.6) -> dict:
     """Learn name -> MeSH aliases from single-drug trials, e.g. 'lbh589' -> 'panobinostat',
     'abraxane' -> 'albuminboundpaclitaxel'. A name is mapped only when its trials name exactly one drug,
-    carry exactly one intervention MeSH term, and at least min_share of them agree on that term."""
+    carry exactly one intervention MeSH term, and at least min_share of them agree on that term.
+    MANUAL_ALIASES are always included and win over learned ones."""
     votes = defaultdict(lambda: defaultdict(int))
     for _, r in trials.iterrows():
         mesh = _mesh_drug_keys(r)
@@ -223,8 +237,10 @@ def build_alias_map(trials: pd.DataFrame, min_count: int = 2, min_share: float =
         (n,), (m,) = names, mesh
         if n != m:
             votes[n][m] += 1
-    alias = {}
+    alias = dict(MANUAL_ALIASES)
     for n, cnt in votes.items():
+        if n in MANUAL_ALIASES:
+            continue
         m, c = max(cnt.items(), key=lambda kv: kv[1])
         if c >= min_count and c / sum(cnt.values()) >= min_share:
             alias[n] = m
@@ -233,11 +249,9 @@ def build_alias_map(trials: pd.DataFrame, min_count: int = 2, min_share: float =
 
 def drug_keys(row, alias: dict | None = None) -> set:
     """Identity keys for a trial's drugs: intervention MeSH terms plus cleaned Drug/Biological names,
-    with names mapped to their MeSH term when an alias is known."""
-    names = _name_drug_keys(row)
-    if alias:
-        names = {alias.get(k, k) for k in names}
-    return _mesh_drug_keys(row) | names
+    mapped through the alias map when an alias is known."""
+    keys = _mesh_drug_keys(row) | _name_drug_keys(row)
+    return {alias.get(k, k) for k in keys} if alias else keys
 
 
 def condition_keys(row) -> set:
