@@ -1,11 +1,16 @@
 """
-Evaluation and plots. Moved from Daniel's notebook, sections 5 and 8 (unchanged).
-PR 2 adds probability metrics (PR-AUC, ROC-AUC, Brier, calibration) here.
+Evaluation and plots. Started from Daniel's notebook, sections 5 and 8.
+
+PR 2 adds probability metrics: PR-AUC (average precision, the headline metric because successes are rare),
+ROC-AUC, Brier score, calibration curves, and baselines (training base rate; phase majority for all-phase runs).
+The accuracy-style table from Daniel's notebook (evaluate()) is kept for comparison.
 """
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, confusion_matrix, precision_score, recall_score
+from sklearn.calibration import calibration_curve
+from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss, confusion_matrix,
+                             precision_recall_curve, precision_score, recall_score, roc_auc_score, roc_curve)
 from sklearn.tree import DecisionTreeClassifier
 
 PHASE_ORDER = ["Phase 1", "Phase 1/Phase 2", "Phase 2", "Phase 2/Phase 3", "Phase 3"]
@@ -19,6 +24,116 @@ def evaluate(yte, preds, cv_acc):
                      "recall_failure": recall_score(yte, p, pos_label=0, zero_division=0),
                      "precision_success": precision_score(yte, p, pos_label=1, zero_division=0)})
     return pd.DataFrame(rows).round(3)
+
+
+def prob_metrics(yte, probs, cv_score=None):
+    """PR-AUC, ROC-AUC and Brier score for each model's test probabilities.
+
+    pr_auc_lift = PR-AUC / test base rate (a model with no signal scores about 1.0).
+    A constant prediction has ROC-AUC 0.5 and PR-AUC equal to the positive rate.
+    """
+    yte = np.asarray(yte)
+    rate = yte.mean()
+    rows = []
+    for m, p in probs.items():
+        p = np.asarray(p, dtype=float)
+        const = np.ptp(p) == 0
+        pr = rate if const else average_precision_score(yte, p)
+        rows.append({"model": m, "cv_score": (cv_score or {}).get(m, np.nan), "pr_auc": pr,
+                     "pr_auc_lift": pr / rate if rate > 0 else np.nan,
+                     "roc_auc": 0.5 if const else roc_auc_score(yte, p),
+                     "brier": brier_score_loss(yte, p), "mean_pred": p.mean(), "test_rate": rate})
+    return pd.DataFrame(rows).round(3)
+
+
+def phase_baseline_probs(df, S):
+    """Phase-only baseline: each test trial gets its phase's success rate in TRAIN (all-phase runs)."""
+    ph = df.phase.values
+    rates = pd.Series(S["ytr"]).groupby(ph[S["tr_idx"]]).mean()
+    return pd.Series(ph[S["te_idx"]]).map(rates).fillna(S["ytr"].mean()).values
+
+
+def plot_pr_curves(yte, probs, ax=None):
+    """Precision-recall curves; the dotted line is the base rate (what a no-signal model gets)."""
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5.5, 4.5))
+    for m, p in probs.items():
+        if np.ptp(p) == 0:
+            continue
+        prec, rec, _ = precision_recall_curve(yte, p)
+        ax.plot(rec, prec, label=f"{m} (AP {average_precision_score(yte, p):.3f})")
+    ax.axhline(np.mean(yte), color="k", ls=":", label=f"base rate {np.mean(yte):.3f}")
+    ax.set(xlabel="recall (share of real successes found)", ylabel="precision (share of flagged that succeed)",
+           xlim=(0, 1), ylim=(0, 1), title="Precision-recall curves (test)")
+    ax.legend(fontsize=8, frameon=False)
+    ax.figure.tight_layout()
+    return ax.figure
+
+
+def plot_roc_curves(yte, probs, ax=None):
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5, 4.5))
+    for m, p in probs.items():
+        if np.ptp(p) == 0:
+            continue
+        fpr, tpr, _ = roc_curve(yte, p)
+        ax.plot(fpr, tpr, label=f"{m} (AUC {roc_auc_score(yte, p):.3f})")
+    ax.plot([0, 1], [0, 1], "k:", label="chance")
+    ax.set(xlabel="false positive rate", ylabel="true positive rate", title="ROC curves (test)")
+    ax.legend(fontsize=8, frameon=False)
+    ax.figure.tight_layout()
+    return ax.figure
+
+
+def plot_calibration(yte, probs, n_bins=10, strategy="quantile", ax=None):
+    """Reliability diagram: predicted probability vs. observed success rate per bin.
+
+    Points on the diagonal = well calibrated. Quantile bins keep enough trials per bin when successes are rare.
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5, 4.5))
+    hi = 0
+    for m, p in probs.items():
+        if np.ptp(p) == 0:
+            continue
+        frac, mean_pred = calibration_curve(yte, p, n_bins=n_bins, strategy=strategy)
+        ax.plot(mean_pred, frac, "o-", ms=4, label=f"{m} (Brier {brier_score_loss(yte, p):.3f})")
+        hi = max(hi, mean_pred.max(), frac.max())
+    lim = min(1, hi * 1.1 + 0.02)
+    ax.plot([0, lim], [0, lim], "k:", label="perfect calibration")
+    ax.set(xlabel="predicted probability of success", ylabel="observed success rate",
+           xlim=(0, lim), ylim=(0, lim), title="Calibration (test)")
+    ax.legend(fontsize=8, frameon=False)
+    ax.figure.tight_layout()
+    return ax.figure
+
+
+AUDIT_COLUMNS = ["log_n_locations", "n_countries", "number_of_arms", "n_primary_outcomes", "n_secondary_outcomes"]
+
+
+def leakage_audit(df, S, cols=AUDIT_COLUMNS):
+    """Do registry fields that can be edited after a trial ends mostly reflect HOW it ended?
+
+    The API returns each trial's current record, so e.g. sites can be removed after early termination.
+    For each column: mean in completed vs. stopped (terminated/withdrawn/suspended) training trials, the
+    standardized mean difference (|smd| > ~0.5 is a red flag), and the mean among label=1 vs label=0.
+    """
+    X = S["Xtr"]
+    status = df["overall_status"].values[S["tr_idx"]]
+    done = status == "Completed"
+    rows = []
+    for c in cols:
+        if c not in X.columns:
+            continue
+        v = X[c].astype(float).values
+        a, b = v[done], v[~done]
+        sd = np.sqrt((np.nanvar(a) + np.nanvar(b)) / 2) or np.nan
+        rows.append({"feature": c, "mean_completed": np.nanmean(a), "mean_stopped": np.nanmean(b),
+                     "smd_completed_vs_stopped": (np.nanmean(a) - np.nanmean(b)) / sd,
+                     "mean_label1": np.nanmean(v[S["ytr"] == 1]), "mean_label0": np.nanmean(v[S["ytr"] == 0])})
+    out = pd.DataFrame(rows).round(3)
+    print(f"train: {done.sum()} completed, {(~done).sum()} stopped")
+    return out
 
 
 def success_by_phase(df):
@@ -103,8 +218,12 @@ def logreg_coefs(fitted, S, top=15):
     return coef.reindex(coef.abs().sort_values(ascending=False).index).head(top).round(3).to_frame("logreg_coef")
 
 
-def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None, best_params=None):
-    """Write the comparison table, per-phase accuracy, depth curve, importances, params and test predictions."""
+def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None, best_params=None,
+                 probs=None, prob_table=None):
+    """Write the comparison tables, per-phase accuracy, depth curve, importances, params and test predictions.
+
+    probs / prob_table (PR 2): test probabilities per model and the prob_metrics() table (also as metrics.json).
+    """
     import json
     from pathlib import Path
     run = Path(run_dir); run.mkdir(parents=True, exist_ok=True)
@@ -118,8 +237,13 @@ def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None,
     if best_params is not None:
         json.dump({k: {p: str(v) for p, v in d.items()} for k, d in best_params.items()},
                   open(run / "best_params.json", "w"), indent=2)
+    if prob_table is not None:
+        prob_table.to_csv(run / "prob_metrics.csv", index=False)
+        json.dump(prob_table.set_index("model").to_dict(orient="index"), open(run / "metrics.json", "w"), indent=2)
     ph = df.phase.values[S["te_idx"]]
     pd.DataFrame({"nctid": df.nctid.values[S["te_idx"]], "phase": ph, "label": S["yte"],
-                  **{f"pred_{k}": v for k, v in preds.items()}}).to_csv(run / "test_predictions.csv", index=False)
+                  **{f"pred_{k}": v for k, v in preds.items()},
+                  **{f"prob_{k}": np.round(v, 4) for k, v in (probs or {}).items()}}
+                 ).to_csv(run / "test_predictions.csv", index=False)
     print("saved to", run.resolve())
     return run
