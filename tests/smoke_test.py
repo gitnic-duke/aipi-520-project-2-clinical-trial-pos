@@ -50,10 +50,28 @@ def test_pipeline_runs():
         df = labels.attach_labels(trials, lab)
         S = split.make_split(df, split="temporal", test_start_year=2015)
         specs = {k: v for k, v in models.model_specs().items() if k in ("logreg", "tree")}
-        preds, cv_acc, best_params, fitted = models.run_models(S, specs, ensembles=False)
-        comp = evaluate.evaluate(S["yte"], preds, cv_acc)
+        preds, cv_score, best_params, fitted, probs = models.run_models(S, specs, ensembles=False)
+        comp = evaluate.evaluate(S["yte"], preds, {})
         assert set(comp.model) == {"majority_baseline", "logreg", "tree"}
         assert len(evaluate.accuracy_by_phase(df, S, preds)) > 0
+        # PR 2: probabilities, metrics, baselines, calibration
+        assert all(((p >= 0) & (p <= 1)).all() for p in probs.values())
+        probs["phase_baseline"] = evaluate.phase_baseline_probs(df, S)
+        tab = evaluate.prob_metrics(S["yte"], probs, cv_score)
+        assert {"pr_auc", "roc_auc", "brier"} <= set(tab.columns)
+        assert abs(tab.set_index("model").loc["base_rate", "roc_auc"] - 0.5) < 1e-9
+        _, cal = models.calibrate(S, specs, best_params, "logreg", method="sigmoid", cv_folds=3)
+        assert len(cal) == len(S["yte"])
+        for f in (evaluate.plot_pr_curves, evaluate.plot_roc_curves, evaluate.plot_calibration):
+            f(S["yte"], probs)
+        assert len(evaluate.leakage_audit(df, S)) > 0
+        # PR 4: history features join as log1p columns
+        import numpy as np, pandas as pd
+        hist = pd.DataFrame({"nctid": df.nctid, "sponsor_prior_trials": np.arange(len(df))})
+        S2 = split.make_split(df, split="temporal", test_start_year=2015, history=hist, drop_features=["start_year"])
+        assert "log1p_sponsor_prior_trials" in S2["Xtr"].columns and "start_year" not in S2["Xtr"].columns
+        evaluate.save_results(Path(tmp) / "run", df, S, preds, comp, probs=probs, prob_table=tab)
+        assert (Path(tmp) / "run" / "metrics.json").exists()
 
 
 if __name__ == "__main__":
