@@ -1,14 +1,18 @@
-"""Build the Phase 2 -> 3 cohort and labels (PR 3).
+"""Build the Phase 2 -> 3 cohort, labels, label checks and history features (PRs 3 and 5).
 
 Writes, into WORK_DIR (the shared Drive folder):
   cohort_labels.parquet      nctid, label, label_source, label_reason, matched_phase3_nct, years_to_phase3,
-                             new_drugs, background_drugs, is_phase12, heuristic_label, heuristic_reason
+                             new_drugs, background_drugs, is_phase12, heuristic_label, heuristic_reason,
+                             cto_label (if the CTO file could be loaded)
+  history_features.parquet   nctid + history counts (see trialpos/history.py)
   label_report/              funnel.csv, reasons.csv, by_start_year.csv, by_status.csv, years_to_phase3.csv, vs_heuristic.csv,
-                             background_comparison.csv, spot_check.csv, summary.json
+                             background_comparison.csv, spot_check.csv, vs_cto.csv, vs_cto_score.csv,
+                             handcheck.csv, history_summary.csv, drug_aliases.csv, summary.json
 
 Usage (repo root):
   python scripts/build_labels.py --work-dir /content/drive/MyDrive/trial_work
-  python scripts/build_labels.py --work-dir /tmp/x --source synthetic      # smoke test
+  python scripts/build_labels.py --work-dir /tmp/x --source synthetic --no-cto     # smoke test
+  --cto PATH_OR_URL  use a local copy of CTO's phase 2 CSV (default: download from Hugging Face)
 """
 import argparse
 import json
@@ -19,14 +23,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import pandas as pd
 
-from trialpos import data, labels as L
+from trialpos import data, history as H, labels as L
 
 
-def build(work_dir, source="api", background="any_oncology", write=True):
+def build(work_dir, source="api", background="any_oncology", horizon_years=7, cto=L.CTO_PHASE2_URL, write=True):
     work = Path(work_dir)
     trials = data.load_trials(work, source=source)
-    co, funnel = L.cohort(trials, return_funnel=True)
-    lab = L.progression_labels(trials, cohort_df=co, background=background)
+    co, funnel = L.cohort(trials, horizon_years=horizon_years, return_funnel=True)
+    alias = L.build_alias_map(trials)
+    known = ["lbh589", "rad001", "zd6474", "pci32765", "erbitux", "abraxane", "130nmalbuminboundpaclitaxel"]
+    print(f"\nlearned {len(alias)} drug-name aliases; examples:", {k: alias.get(k) for k in known})
+    lab = L.progression_labels(trials, cohort_df=co, background=background, horizon_years=horizon_years, alias=alias)
 
     heur = L.heuristic_labels(trials)
     lab = lab.merge(heur.rename(columns={"label": "heuristic_label", "label_reason": "heuristic_reason"}),
@@ -34,7 +41,7 @@ def build(work_dir, source="api", background="any_oncology", write=True):
     rep = L.label_report(trials, lab, heuristic=heur)
 
     other = "condition" if background == "any_oncology" else "any_oncology"
-    alt = L.progression_labels(trials, cohort_df=co, background=other)
+    alt = L.progression_labels(trials, cohort_df=co, background=other, horizon_years=horizon_years, alias=alias)
     bg_cmp = pd.DataFrame([
         {"background_rule": background + " (used)", "n_labeled": int(lab.label.notna().sum()),
          "success_rate": round(float(lab.label.mean()), 3)},
@@ -50,6 +57,32 @@ def build(work_dir, source="api", background="any_oncology", write=True):
     print("\nYears from Phase 2 start to first matching Phase 3 (positives):\n", rep["years_to_phase3"].to_string())
     print("\nVs Daniel's rule-based labels (rows = progression label):\n", rep["vs_heuristic"].to_string())
     print("\nBackground-drug rule comparison:\n", bg_cmp.to_string(index=False))
+    labeled = lab[lab.label.notna()]
+    print("\nTop 'new drugs' among positives (check for non-drugs):\n",
+          labeled[labeled.label == 1].new_drugs.str.split("; ").explode().value_counts().head(25).to_string())
+
+    # PR 5: agreement with CTO's automatically generated labels (Gao et al.)
+    vs_cto = vs_cto_score = None
+    if cto:
+        try:
+            cto_df = L.cto_labels(cto)
+            lab = lab.merge(cto_df, on="nctid", how="left")
+            vs_cto = L.agreement(lab, cto_df, "cto_label")
+            vs_cto_score = L.agreement(lab, cto_df, "cto_score_label")
+            print(f"\nVs CTO linkage labels (their Phase 2 -> 3 matching): {vs_cto['n_overlap']} trials in both, "
+                  f"agreement {vs_cto['agreement']}")
+            print(vs_cto["crosstab"].to_string())
+            print(f"\nVs CTO trial-success score (pred_proba >= 0.5): {vs_cto_score['n_overlap']} trials, "
+                  f"agreement {vs_cto_score['agreement']}")
+        except Exception as e:                       # no network, file moved, columns changed
+            print(f"\n[CTO comparison skipped: {e}]")
+
+    # PR 5: sheet for manual checking (Daniel), and history features for modeling
+    sheet = L.handcheck_sample(lab, trials)
+    hist = H.history_features(trials, co, lab, alias=alias)
+    hist_l = hist[hist.nctid.isin(labeled.nctid)]
+    hist_summary = hist_l.drop(columns="nctid").describe(percentiles=[.5, .9]).T.round(1)
+    print("\nHistory features (labeled trials):\n", hist_summary.to_string())
 
     if write:
         out = work / "cohort_labels.parquet"
@@ -66,10 +99,27 @@ def build(work_dir, source="api", background="any_oncology", write=True):
         rep["vs_heuristic"].to_csv(rdir / "vs_heuristic.csv")
         bg_cmp.to_csv(rdir / "background_comparison.csv", index=False)
         rep["spot_check"].to_csv(rdir / "spot_check.csv", index=False)
+        sheet.to_csv(rdir / "handcheck.csv", index=False)
+        hist_summary.to_csv(rdir / "history_summary.csv")
+        if vs_cto is not None and vs_cto["n_overlap"]:
+            vs_cto["crosstab"].to_csv(rdir / "vs_cto.csv")
+        if vs_cto_score is not None and vs_cto_score["n_overlap"]:
+            vs_cto_score["crosstab"].to_csv(rdir / "vs_cto_score.csv")
+        pd.Series(alias, name="mesh_term").rename_axis("name").to_csv(rdir / "drug_aliases.csv")
+        hout = work / "history_features.parquet"
+        try:
+            hist.to_parquet(hout, index=False)
+        except ImportError:
+            hout = hout.with_suffix(".csv"); hist.to_csv(hout, index=False)
         json.dump({"n_cohort": int(len(co)), "n_labeled": rep["n_labeled"], "base_rate": rep["base_rate"],
-                   "background_rule": background}, open(rdir / "summary.json", "w"), indent=2)
-        print(f"\nwrote {out} and {rdir}/")
-    return lab, rep, funnel
+                   "background_rule": background,
+                   "horizon_years": horizon_years,
+                   "cto_overlap": vs_cto["n_overlap"] if vs_cto else None,
+                   "cto_agreement": vs_cto["agreement"] if vs_cto else None,
+                   "cto_score_agreement": vs_cto_score["agreement"] if vs_cto_score else None},
+                  open(rdir / "summary.json", "w"), indent=2)
+        print(f"\nwrote {out}, {hout} and {rdir}/")
+    return lab, rep, funnel, hist
 
 
 if __name__ == "__main__":
@@ -77,5 +127,9 @@ if __name__ == "__main__":
     ap.add_argument("--work-dir", required=True)
     ap.add_argument("--source", default="api", choices=["api", "synthetic", "zip", "folder"])
     ap.add_argument("--background", default="any_oncology", choices=["any_oncology", "condition"])
+    ap.add_argument("--horizon", type=float, default=7, help="years a drug has to reach Phase 3 (0 = no limit)")
+    ap.add_argument("--cto", default=L.CTO_PHASE2_URL, help="CTO phase 2 CSV path or URL")
+    ap.add_argument("--no-cto", action="store_true", help="skip the CTO comparison")
     a = ap.parse_args()
-    build(a.work_dir, source=a.source, background=a.background)
+    build(a.work_dir, source=a.source, background=a.background, horizon_years=a.horizon or None,
+          cto=None if a.no_cto else a.cto)

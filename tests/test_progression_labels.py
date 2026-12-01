@@ -1,4 +1,6 @@
-"""Hand-built trials covering each labeling rule. Run: python tests/test_progression_labels.py"""
+"""Hand-built trials covering each labeling rule. Run: python tests/test_progression_labels.py
+
+P2_late tests the cohort window; the 7-year follow-up check uses today's date."""
 import sys
 from pathlib import Path
 
@@ -63,6 +65,20 @@ ROWS = [
     # 13. Phase 3 of the same drug that started BEFORE the Phase 2 is not evidence of advancing from it
     trial("P3_H_first", "Phase 3", "2009-01-01", ["Drug H"], cond=BREAST),
     trial("P2_H", "Phase 2", "2010-01-01", ["Drug H"], cond=BREAST),
+    # 14. 7-year window: Phase 3 9 years later -> 0 (advanced_after_horizon)
+    trial("P2_slow", "Phase 2", "2008-01-01", ["Drug S"]),
+    trial("P3_slow", "Phase 3", "2017-01-01", ["Drug S"]),
+    # 15. alias learned from single-drug trials: "LBH589" named alone with MeSH Panobinostat (twice)
+    trial("ALIAS_1", "Phase 1", "2006-01-01", ["LBH589"], mesh_drugs=["Panobinostat"]),
+    trial("ALIAS_2", "Phase 1", "2006-06-01", ["LBH589"], mesh_drugs=["Panobinostat"]),
+    trial("P2_lbh", "Phase 2", "2010-01-01", ["LBH589"]),                       # no MeSH, code name only
+    trial("P3_pano", "Phase 3", "2013-01-01", ["Panobinostat"], mesh_drugs=["Panobinostat"]),
+    # 16. vaccine trials sharing only the adjuvant must not match each other
+    trial("P2_vacc", "Phase 2", "2010-01-01", ["Peptide Vaccine A", "Incomplete Freund's Adjuvant"]),
+    trial("P3_vacc", "Phase 3", "2013-01-01", ["Peptide Vaccine B", "Incomplete Freund s Adjuvant"]),
+    # 17. salt name of an established drug is background, not new
+    trial("P3_soraf", "Phase 3", "2006-01-01", ["Sorafenib"]),
+    trial("P2_soraf", "Phase 2", "2010-01-01", ["Sorafenib Tosylate"]),
 ]
 TRIALS = pd.DataFrame(ROWS)
 
@@ -87,13 +103,41 @@ def test_labels_default():
     assert get(lab, "P2_Y").label == 0
     assert get(lab, "P2_Y2").label == 0                                   # Phase 3 only in breast
     z = get(lab, "P2_Z_cis")
-    assert z.label == 0 and z.new_drugs == "drug z" and z.background_drugs == "cisplatin"
+    assert z.label == 0 and z.new_drugs == "drugz" and z.background_drugs == "cisplatin"
     assert np.isnan(get(lab, "P2_cis_only").label) and get(lab, "P2_cis_only").label_reason == "excluded:no_new_drug"
     assert get(lab, "P2_W").label == 1 and "placebo" not in get(lab, "P2_W").new_drugs
     assert np.isnan(get(lab, "P2_V_lung").label)                         # V was in an earlier breast Phase 3
     assert get(lab, "P12_pembro").label == 1 and get(lab, "P12_pembro").matched_phase3_nct == "P3_pembro"
     assert get(lab, "P2_G").label == 0                                    # only "Neoplasms" in common
     assert np.isnan(get(lab, "P2_H").label)                               # H already in Phase 3 before
+    slow = get(lab, "P2_slow")
+    assert slow.label == 0 and slow.label_reason == "advanced_after_horizon" and slow.years_to_phase3 == 9.0
+    assert get(lab, "P2_lbh").label == 1 and get(lab, "P2_lbh").matched_phase3_nct == "P3_pano"   # via alias
+    v = get(lab, "P2_vacc")
+    assert v.label == 0 and "freund" not in v.new_drugs                   # adjuvant ignored, vaccines differ
+    assert np.isnan(get(lab, "P2_soraf").label)                           # sorafenib tosylate == sorafenib
+
+
+def test_no_horizon():
+    lab = L.progression_labels(TRIALS, horizon_years=None)
+    assert get(lab, "P2_slow").label == 1
+
+
+def test_alias_map():
+    alias = L.build_alias_map(TRIALS)
+    assert alias.get("lbh589") == "panobinostat"
+    assert L.clean_drug_name("Sorafenib Tosylate 400 mg") == {"sorafenib"}
+    assert L.clean_drug_name("Incomplete Freund's Adjuvant") == set()
+    assert L.clean_drug_name("Therapeutic Allogeneic Lymphocytes") == set()
+    assert L._mesh_drug_keys({"intervention_mesh_terms": ["Immunoenzyme Techniques", "Panobinostat"]}) == {"panobinostat"}
+    # regimen names and supportive items are not drugs under test
+    assert L.clean_drug_name("mFOLFOX6") == set() and L.clean_drug_name("R-CHOP") == set()
+    assert L.clean_drug_name("FOLFIRINOX") == set() and L.clean_drug_name("Plerixafor") == set()
+    assert L.clean_drug_name("Donor Lymphocyte Infusion") == set()
+    assert L.clean_drug_name("Xeloda") == {"xeloda"}                     # capecitabine brand is a drug, not XELOX
+    # manual aliases apply to MeSH keys too
+    row = {"intervention_mesh_terms": ["AZD 6244"], "interventions": [{"type": "Drug", "name": "130-nm Albumin-bound Paclitaxel"}]}
+    assert L.drug_keys(row, alias) == {"selumetinib", "albuminboundpaclitaxel"}
 
 
 def test_labels_condition_background():
@@ -111,5 +155,6 @@ def test_report():
 
 
 if __name__ == "__main__":
-    test_cohort(); test_labels_default(); test_labels_condition_background(); test_report()
+    test_cohort(); test_labels_default(); test_no_horizon(); test_alias_map()
+    test_labels_condition_background(); test_report()
     print("progression label tests passed")
