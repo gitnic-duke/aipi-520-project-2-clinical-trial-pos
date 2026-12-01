@@ -247,3 +247,75 @@ def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None,
                  ).to_csv(run / "test_predictions.csv", index=False)
     print("saved to", run.resolve())
     return run
+
+
+# ---------------------------------------------------------------- PR 6: interpretation and the results freeze
+def shap_summary(fitted, S, name, scale, top=15, max_rows=2000, seed=0):
+    """SHAP summary for one fitted model on the TEST set: which features push P(success) up or down.
+
+    Uses TreeExplainer for tree models and LinearExplainer for logistic regression. Falls back to
+    sklearn permutation_importance (scored on average precision) if the shap package isn't installed.
+    Returns (table of mean |SHAP| or permutation importance per feature, figure, method used).
+    """
+    model = fitted[name]
+    X = pd.DataFrame(S["Xte_s"] if scale else S["Xte"].values, columns=S["Xte"].columns)
+    if len(X) > max_rows:
+        X = X.sample(max_rows, random_state=seed)
+    try:
+        import shap
+        if hasattr(model, "estimators_") or hasattr(model, "tree_"):
+            sv = shap.TreeExplainer(model).shap_values(X)
+        else:
+            background = pd.DataFrame(S["Xtr_s"] if scale else S["Xtr"].values, columns=S["Xtr"].columns)
+            sv = shap.LinearExplainer(model, background).shap_values(X)
+        sv = np.asarray(sv[1] if isinstance(sv, list) else sv)
+        if sv.ndim == 3:                       # (rows, features, classes) -> class 1 = success
+            sv = sv[:, :, 1]
+        plt.figure()
+        shap.summary_plot(sv, X, max_display=top, show=False)
+        fig = plt.gcf()
+        fig.suptitle(f"SHAP summary: {name} (test set)", y=1.0)
+        fig.tight_layout()
+        table = pd.Series(np.abs(sv).mean(axis=0), index=X.columns).sort_values(ascending=False)
+        return table.round(4).to_frame("mean_abs_shap"), fig, "shap"
+    except ImportError:
+        from sklearn.inspection import permutation_importance
+        Xb = S["Xte_s"] if scale else S["Xte"].values
+        r = permutation_importance(model, Xb, S["yte"], scoring="average_precision", n_repeats=10, random_state=seed)
+        table = pd.Series(r.importances_mean, index=S["Xte"].columns).sort_values(ascending=False)
+        ax = table.head(top)[::-1].plot.barh(figsize=(6, 5),
+                                            title=f"Permutation importance: {name} (drop in test PR-AUC)")
+        ax.figure.tight_layout()
+        return table.round(4).to_frame("perm_importance"), ax.figure, "permutation"
+
+
+def error_analysis(df, S, probs, name, n=20):
+    """The n most confident wrong predictions on the test set, for checking whether the model or the label was wrong.
+
+    "Confident wrong" = largest |P(success) - true label|: high-probability trials that did not advance and
+    low-probability trials that did. Adds the label details (matched Phase 3 trial, drugs) and an empty
+    `verdict` column to fill in by hand (model error / label error / unsure).
+    """
+    te = df.iloc[S["te_idx"]].copy()
+    te["prob"] = probs[name]
+    te["error"] = (te["prob"] - te["label"]).abs()
+    te["kind"] = np.where(te["label"] == 1, "missed success (low prob, advanced)", "false alarm (high prob, did not advance)")
+    cols = ["nctid", "kind", "prob", "label", "label_reason", "matched_phase3_nct", "years_to_phase3",
+            "new_drugs", "brief_title", "lead_sponsor", "phase", "start_date", "overall_status"]
+    out = te.sort_values("error", ascending=False).head(n)
+    out = out[[c for c in cols if c in out.columns]].copy()
+    out["prob"] = out["prob"].round(3)
+    out["verdict"] = ""
+    return out.reset_index(drop=True)
+
+
+def save_figures(run_dir, figs, dpi=150):
+    """Save each figure in figs (name -> matplotlib figure) as run_dir/figures/<name>.png."""
+    from pathlib import Path
+    out = Path(run_dir) / "figures"
+    out.mkdir(parents=True, exist_ok=True)
+    for name, fig in figs.items():
+        if fig is not None:
+            fig.savefig(out / f"{name}.png", dpi=dpi, bbox_inches="tight")
+    print(f"saved {len(figs)} figures to {out}")
+    return out

@@ -72,6 +72,14 @@ def test_pipeline_runs():
         assert "log1p_sponsor_prior_trials" in S2["Xtr"].columns and "start_year" not in S2["Xtr"].columns
         evaluate.save_results(Path(tmp) / "run", df, S, preds, comp, probs=probs, prob_table=tab)
         assert (Path(tmp) / "run" / "metrics.json").exists()
+        # PR 6: SHAP (or permutation fallback), error analysis, figure saving
+        fitted_lr = {"logreg": fitted["logreg"]}
+        shap_tab, fig, method = evaluate.shap_summary(fitted_lr, S, "logreg", scale=True)
+        assert len(shap_tab) == S["Xte"].shape[1] and method in ("shap", "permutation")
+        errs = evaluate.error_analysis(df, S, probs, "logreg", n=5)
+        assert len(errs) == 5 and "verdict" in errs.columns
+        evaluate.save_figures(Path(tmp) / "run", {"shap": fig})
+        assert (Path(tmp) / "run" / "figures" / "shap.png").exists()
 
 
 if __name__ == "__main__":
