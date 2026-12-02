@@ -1,7 +1,7 @@
 """
 Evaluation and plots. Started from Daniel's notebook, sections 5 and 8.
 
-PR 2 adds probability metrics: PR-AUC (average precision, the headline metric because successes are rare),
+Added for the final runs: probability metrics: PR-AUC (average precision, the headline metric because successes are rare),
 ROC-AUC, Brier score, calibration curves, and baselines (training base rate; phase majority for all-phase runs).
 The accuracy-style table from Daniel's notebook (evaluate()) is kept for comparison.
 """
@@ -16,10 +16,12 @@ from sklearn.tree import DecisionTreeClassifier
 PHASE_ORDER = ["Phase 1", "Phase 1/Phase 2", "Phase 2", "Phase 2/Phase 3", "Phase 3"]
 
 
-def evaluate(yte, preds, cv_acc):
+def evaluate(yte, preds, cv_acc=None):
+    """Accuracy-style table at a 0.5 cutoff. cv_acc (name -> CV accuracy) only when tuning was on accuracy."""
     rows = []
     for m, p in preds.items():
-        rows.append({"model": m, "cv_acc": cv_acc.get(m, np.nan), "test_acc": accuracy_score(yte, p),
+        rows.append({"model": m, **({"cv_acc": cv_acc.get(m, np.nan)} if cv_acc else {}),
+                     "test_acc": accuracy_score(yte, p),
                      "recall_success": recall_score(yte, p, pos_label=1, zero_division=0),
                      "recall_failure": recall_score(yte, p, pos_label=0, zero_division=0),
                      "precision_success": precision_score(yte, p, pos_label=1, zero_division=0)})
@@ -191,16 +193,26 @@ def accuracy_by_phase(df, S, preds):
 
 
 def depth_curve(S, depths=(1, 2, 3, 5, 8, 12, None)):
-    """Decision tree depth vs overfitting: train accuracy keeps rising, test accuracy doesn't."""
+    """Decision tree depth vs overfitting, scored on PR-AUC (accuracy kept in the table for reference).
+
+    Accuracy is misleading here: shallow trees predict "won't advance" for everyone and score the majority rate.
+    PR-AUC shows the real pattern: train keeps rising with depth while test peaks and then falls.
+    """
     dep = []
     for d in depths:
         t = DecisionTreeClassifier(max_depth=d, random_state=0).fit(S["Xtr"].values, S["ytr"])
-        dep.append({"max_depth": str(d), "train_acc": t.score(S["Xtr"].values, S["ytr"]),
+        p_tr, p_te = t.predict_proba(S["Xtr"].values)[:, 1], t.predict_proba(S["Xte"].values)[:, 1]
+        dep.append({"max_depth": str(d),
+                    "train_pr_auc": average_precision_score(S["ytr"], p_tr),
+                    "test_pr_auc": average_precision_score(S["yte"], p_te),
+                    "train_acc": t.score(S["Xtr"].values, S["ytr"]),
                     "test_acc": t.score(S["Xte"].values, S["yte"]), "n_leaves": t.get_n_leaves()})
     dep = pd.DataFrame(dep).round(3)
     fig = plt.figure(figsize=(5, 3.5))
-    plt.plot(dep.max_depth, dep.train_acc, "o-", label="train"); plt.plot(dep.max_depth, dep.test_acc, "o-", label="test")
-    plt.xlabel("max_depth"); plt.ylabel("accuracy"); plt.title("Tree depth vs overfitting"); plt.legend()
+    plt.plot(dep.max_depth, dep.train_pr_auc, "o-", label="train")
+    plt.plot(dep.max_depth, dep.test_pr_auc, "o-", label="test")
+    plt.axhline(np.mean(S["yte"]), color="k", ls=":", label="test base rate")
+    plt.xlabel("max_depth"); plt.ylabel("PR-AUC"); plt.title("Tree depth vs overfitting"); plt.legend()
     return dep, fig
 
 
@@ -218,13 +230,30 @@ def logreg_coefs(fitted, S, top=15):
     return coef.reindex(coef.abs().sort_values(ascending=False).index).head(top).round(3).to_frame("logreg_coef")
 
 
+def _write_json(obj, path):
+    """json.dump with NaN written as null (bare NaN is not valid JSON) and the file closed properly."""
+    import json
+    import math
+    def clean(o):
+        if isinstance(o, dict):
+            return {k: clean(v) for k, v in o.items()}
+        if isinstance(o, (list, tuple)):
+            return [clean(v) for v in o]
+        if isinstance(o, (float, np.floating)):
+            return None if math.isnan(o) else float(o)
+        if isinstance(o, np.integer):
+            return int(o)
+        return o
+    with open(path, "w") as f:
+        json.dump(clean(obj), f, indent=2)
+
+
 def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None, best_params=None,
                  probs=None, prob_table=None):
     """Write the comparison tables, per-phase accuracy, depth curve, importances, params and test predictions.
 
-    probs / prob_table (PR 2): test probabilities per model and the prob_metrics() table (also as metrics.json).
+    probs / prob_table: test probabilities per model and the prob_metrics() table (also as metrics.json).
     """
-    import json
     from pathlib import Path
     run = Path(run_dir); run.mkdir(parents=True, exist_ok=True)
     comp.to_csv(run / "model_comparison.csv", index=False)
@@ -235,11 +264,10 @@ def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None,
     if imp is not None:
         imp.round(4).to_csv(run / "rf_feature_importances.csv", header=["importance"])
     if best_params is not None:
-        json.dump({k: {p: str(v) for p, v in d.items()} for k, d in best_params.items()},
-                  open(run / "best_params.json", "w"), indent=2)
+        _write_json({k: {p: str(v) for p, v in d.items()} for k, d in best_params.items()}, run / "best_params.json")
     if prob_table is not None:
         prob_table.to_csv(run / "prob_metrics.csv", index=False)
-        json.dump(prob_table.set_index("model").to_dict(orient="index"), open(run / "metrics.json", "w"), indent=2)
+        _write_json(prob_table.set_index("model").to_dict(orient="index"), run / "metrics.json")
     ph = df.phase.values[S["te_idx"]]
     pd.DataFrame({"nctid": df.nctid.values[S["te_idx"]], "phase": ph, "label": S["yte"],
                   **{f"pred_{k}": v for k, v in preds.items()},
@@ -249,7 +277,7 @@ def save_results(run_dir, df, S, preds, comp, by_phase=None, dep=None, imp=None,
     return run
 
 
-# ---------------------------------------------------------------- PR 6: interpretation and the results freeze
+# ---------------------------------------------------------------- interpretation and the results freeze
 def shap_summary(fitted, S, name, scale, top=15, max_rows=2000, seed=0):
     """SHAP summary for one fitted model on the TEST set: which features push P(success) up or down.
 
@@ -290,19 +318,21 @@ def shap_summary(fitted, S, name, scale, top=15, max_rows=2000, seed=0):
 
 
 def error_analysis(df, S, probs, name, n=20):
-    """The n most confident wrong predictions on the test set, for checking whether the model or the label was wrong.
+    """The most confident wrong predictions on the test set, for checking whether the model or the label was wrong.
 
-    "Confident wrong" = largest |P(success) - true label|: high-probability trials that did not advance and
-    low-probability trials that did. Adds the label details (matched Phase 3 trial, drugs) and an empty
-    `verdict` column to fill in by hand (model error / label error / unsure).
+    Takes n // 2 of each kind, so both show up even though no prediction gets near 1:
+      missed success: lowest P(success) among trials that advanced
+      false alarm:    highest P(success) among trials that did not advance
+    Adds the label details (matched Phase 3 trial, drugs) and an empty `verdict` column to fill in by hand
+    (model error / label error / unsure).
     """
     te = df.iloc[S["te_idx"]].copy()
     te["prob"] = probs[name]
-    te["error"] = (te["prob"] - te["label"]).abs()
     te["kind"] = np.where(te["label"] == 1, "missed success (low prob, advanced)", "false alarm (high prob, did not advance)")
+    k = n // 2
+    out = pd.concat([te[te.label == 1].nsmallest(k, "prob"), te[te.label == 0].nlargest(n - k, "prob")])
     cols = ["nctid", "kind", "prob", "label", "label_reason", "matched_phase3_nct", "years_to_phase3",
             "new_drugs", "brief_title", "lead_sponsor", "phase", "start_date", "overall_status"]
-    out = te.sort_values("error", ascending=False).head(n)
     out = out[[c for c in cols if c in out.columns]].copy()
     out["prob"] = out["prob"].round(3)
     out["verdict"] = ""

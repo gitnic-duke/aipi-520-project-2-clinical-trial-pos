@@ -1,5 +1,5 @@
 """
-History features (PR 5): how much track record a trial's sponsor, drug and cancer type had BEFORE it started.
+History features: how much track record a trial's sponsor, drug and cancer type had BEFORE it started.
 
 Every count uses only trials whose start_date is strictly earlier than the trial being described, so nothing
 from the future leaks in. We use counts only, never earlier success rates: an earlier trial's outcome may not

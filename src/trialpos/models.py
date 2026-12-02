@@ -1,6 +1,6 @@
 """
 Models: tune with stratified K-fold CV, retrain on the full training set, predict test probabilities.
-Started from Daniel's notebook, section 7. PR 2: probabilities everywhere, tuning on average precision
+Started from Daniel's notebook, section 7. Changed for the final runs: probabilities everywhere, tuning on average precision
 (PR-AUC), and probability calibration on the chosen model.
 
 Only scale-sensitive models (logreg, MLP, SVC) get scaled inputs; trees don't need scaling.
@@ -25,7 +25,7 @@ def model_specs(use_svc=False, names=None):
         "logreg": (LogisticRegression(max_iter=5000), {"C": [0.01, 0.1, 1, 10]}, True),
         "tree": (DecisionTreeClassifier(random_state=0),
                  {"max_depth": [2, 3, 5, 8, None], "min_samples_leaf": [1, 5, 20]}, False),
-        "random_forest": (RandomForestClassifier(random_state=0, n_jobs=-1),
+        "random_forest": (RandomForestClassifier(random_state=0),       # GridSearchCV already uses every core
                           {"min_samples_leaf": [1, 5, 20], "max_features": [0.1, 0.3], "max_samples": [0.5, None]}, False),
         "adaboost": (AdaBoostClassifier(random_state=0), {"n_estimators": [25, 50, 100, 200]}, False),
         "grad_boost": (GradientBoostingClassifier(random_state=0),
@@ -63,7 +63,7 @@ def run_models(S, specs, ensembles=True, cv_folds=3, scoring="average_precision"
     for name, (est, grid, scale) in specs.items():
         Xa, Xb = _xy(S, scale)
         gs = GridSearchCV(clone(est), grid, cv=kf, scoring=scoring, n_jobs=-1).fit(Xa, S["ytr"])
-        model = clone(est).set_params(**gs.best_params_).fit(Xa, S["ytr"])        # retrain on FULL train
+        model = gs.best_estimator_            # refit=True: GridSearchCV already retrained it on the FULL train set
         probs[name] = model.predict_proba(Xb)[:, 1]
         preds[name] = (probs[name] >= 0.5).astype(int)
         cv_score[name], best_params[name], fitted[name] = gs.best_score_, gs.best_params_, model
