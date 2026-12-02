@@ -1,0 +1,9 @@
+features,model,pr_auc,roc_auc,brier
+design only,base_rate,0.109,0.5,0.099
+design only,logreg,0.233,0.67,0.094
+design only,random_forest,0.212,0.669,0.097
+design only,grad_boost,0.237,0.69,0.093
+design + history,base_rate,0.109,0.5,0.099
+design + history,logreg,0.245,0.704,0.092
+design + history,random_forest,0.271,0.728,0.092
+design + history,grad_boost,0.244,0.722,0.095

@@ -1,0 +1,15 @@
+{
+  "logreg": {
+    "C": "0.01"
+  },
+  "random_forest": {
+    "max_features": "0.1",
+    "max_samples": "None",
+    "min_samples_leaf": "5"
+  },
+  "grad_boost": {
+    "learning_rate": "0.1",
+    "max_depth": "3",
+    "subsample": "0.8"
+  }
+}
