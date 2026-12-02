@@ -1,0 +1,5 @@
+model,cv_acc,test_acc,recall_success,recall_failure,precision_success
+majority_baseline,,0.891,0.0,1.0,0.0
+logreg,,0.891,0.029,0.997,0.556
+random_forest,,0.889,0.012,0.997,0.333
+grad_boost,,0.884,0.098,0.98,0.378

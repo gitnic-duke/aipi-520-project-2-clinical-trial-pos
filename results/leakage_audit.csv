@@ -1,0 +1,6 @@
+feature,mean_completed,mean_stopped,smd_completed_vs_stopped,mean_label1,mean_label0
+log_n_locations,1.633,1.245,0.348,1.821,1.491
+n_countries,1.877,1.399,0.201,2.601,1.618
+number_of_arms,1.719,1.65,0.053,1.981,1.655
+n_primary_outcomes,1.477,1.409,0.044,1.765,1.409
+n_secondary_outcomes,3.699,3.134,0.124,4.952,3.325
