@@ -176,6 +176,18 @@ def test_v2_rules():
     assert get(lab, "P2_gist").label == 0                                 # only "Gastrointestinal Neoplasms" shared
     assert get(lab, "P2_K").label == 0                                    # supportive-care Phase 3 isn't evidence
     assert get(lab, "P2_X").matched_condition == "carcinoma, non-small-cell lung; lung neoplasms"
+    # benign / precancerous under Neoplasms; MDS named only in the condition text
+    ak = {"conditions": ["Actinic Keratosis"], "conditions_mesh_terms": ["Keratosis, Actinic"],
+          "condition_ancestors": ["Precancerous Conditions", "Neoplasms", "Skin Diseases"]}
+    fib = {"conditions": ["Uterine Fibroids"], "conditions_mesh_terms": ["Leiomyoma"],
+           "condition_ancestors": ["Neoplasms, Muscle Tissue", "Neoplasms by Histologic Type", "Neoplasms"]}
+    lms = {"conditions": ["Leiomyosarcoma"], "conditions_mesh_terms": ["Leiomyosarcoma", "Leiomyoma"],
+           "condition_ancestors": ["Neoplasms by Histologic Type", "Neoplasms"]}
+    mds = {"conditions": ["Myelodysplastic Syndromes"], "conditions_mesh_terms": ["Myelodysplastic Syndromes"],
+           "condition_ancestors": ["Bone Marrow Diseases", "Hematologic Diseases"]}
+    assert not L.is_oncology(ak) and not L.is_oncology(fib) and L.is_oncology(lms) and L.is_oncology(mds)
+    assert L.clean_drug_name("Autologous dendritic cell vaccine") == set() and L.clean_drug_name("FUFA") == set()
+    assert L.clean_drug_name("Systemic chemotherapy") == set()
     # name cleaning cases found in the hand-check
     assert L.clean_drug_name("Prolonged 6-hr infusion of gemcitabine") == {"gemcitabine"}
     assert L.clean_drug_name("neoadjuvant docetaxel/cisplatin/fluorouracil") == {"docetaxel", "cisplatin", "fluorouracil"}

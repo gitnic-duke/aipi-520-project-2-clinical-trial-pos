@@ -122,8 +122,10 @@ Label v2 (after the 40-trial hand-check, Dec 2026; the frozen v1 labels are on m
   * Oncology: a trial counts only if its MeSH terms sit under a real-cancer branch of Neoplasms (by site, by
     histologic type, ...), not only under Cysts, Hamartoma, Tumor Virus Infections or Paraneoplastic Syndromes
     (polycystic ovary syndrome reached Neoplasms through Cysts). Applies to cohort and evidence trials.
-  * Overlap: organ-system and histology-family terms ("Gastrointestinal Neoplasms", "Leukemia", "Carcinoma,
-    Squamous Cell") no longer count as the same cancer. The shared term is kept in `matched_condition`.
+  * Oncology also excludes benign or precancerous conditions under Neoplasms (actinic keratosis, uterine fibroids),
+    and now includes blood cancers whose MeSH terms don't say "neoplasm" (MDS, myelofibrosis) via the condition text.
+  * Overlap: organ-system and histology-family terms ("Gastrointestinal Neoplasms", "Carcinoma, Squamous Cell")
+    no longer count as the same cancer. The shared term is kept in `matched_condition`.
   * Cohort and evidence: supportive-care trials (primary purpose "Supportive Care") are left out, and cohort trials
     must have started in 2000 or later (earlier drug histories are missing from the registry).
 """
@@ -142,11 +144,14 @@ GENERIC_CONDITION_TERMS = {
     # v2: organ-system and histology-family terms that span unrelated cancers (GIST vs gastric adenocarcinoma
     # matched through "Gastrointestinal Neoplasms"; hypereosinophilic syndrome vs hairy cell leukemia through "Leukemia")
     "neoplasms by site", "neoplasms by histologic type", "digestive system neoplasms", "gastrointestinal neoplasms",
-    "head and neck neoplasms", "thoracic neoplasms", "respiratory tract neoplasms", "urogenital neoplasms",
+    "thoracic neoplasms", "respiratory tract neoplasms", "urogenital neoplasms",
     "genital neoplasms, female", "genital neoplasms, male", "endocrine gland neoplasms", "nervous system neoplasms",
     "skin neoplasms", "hematologic neoplasms", "neoplasms, glandular and epithelial", "neoplasms, squamous cell",
     "carcinoma, squamous cell", "neoplasms, germ cell and embryonal", "neoplasms, connective and soft tissue",
-    "neoplasms, connective tissue", "neoplasms, nerve tissue", "neuroendocrine tumors", "leukemia", "lymphoma",
+    "neoplasms, connective tissue", "neoplasms, nerve tissue",
+    # not here on purpose: "head and neck neoplasms", "neuroendocrine tumors", "leukemia", "lymphoma" (making them
+    # generic in the first v2 run lost real advances: zalutumumab and afatinib in head and neck cancer, everolimus in
+    # pancreatic NET, inotuzumab and obinutuzumab in lymphoma)
     "lymphoproliferative disorders", "immunoproliferative disorders", "precancerous conditions",
     "paraneoplastic syndromes", "cysts", "metastatic cancer", "advanced cancer", "malignancy", "malignancies",
 }
@@ -155,8 +160,17 @@ GENERIC_CONDITION_TERMS = {
 ONCOLOGY_ANCHORS = {
     "neoplasms by site", "neoplasms by histologic type", "neoplastic processes", "neoplasms, multiple primary",
     "neoplasms, second primary", "neoplasms, radiation-induced", "neoplasms, hormone-dependent",
-    "neoplasms, post-traumatic", "neoplastic syndromes, hereditary", "precancerous conditions",
+    "neoplasms, post-traumatic", "neoplastic syndromes, hereditary",
     "pregnancy complications, neoplastic", "neoplasm metastasis",
+}
+# v2: benign or precancerous conditions that sit under Neoplasms in MeSH (first v2 run: actinic keratosis and uterine
+# fibroids made up 25 positives). A trial whose own terms include one of these and name no cancer isn't oncology.
+BENIGN_CONDITION_TERMS = {
+    "keratosis, actinic", "keratosis", "leiomyoma", "uterine fibroids", "myoma", "hemangioma", "hemangioma, capillary",
+    "lipoma", "fibroma", "angiofibroma", "adenoma", "adenoma, pleomorphic", "colonic polyps", "intestinal polyps",
+    "adenomatous polyps", "polyps", "nevus", "papilloma", "warts", "condylomata acuminata", "leukoplakia",
+    "leukoplakia, oral", "barrett esophagus", "monoclonal gammopathy of undetermined significance", "cysts",
+    "polycystic ovary syndrome", "ovarian cysts", "lymphohistiocytosis, hemophagocytic",
 }
 LABEL_VERSION = "v2"           # build_labels.py writes to trial_work/labels_v2/ (the frozen v1 files stay put)
 SUPPORTIVE_PURPOSES = {"supportive care"}
@@ -197,9 +211,13 @@ NON_DRUG_TERMS = {
     "corticosteroids", "antibiotics", "anti-bacterial agents", "analgesics", "antiemetics", "best available therapy",
     "investigational", "study drug", "experimental", "sugars", "sugar", "sugar pill", "quality of life", "day",
     "definitive", "ccrt", "crt", "chemoradiation", "chemoradiotherapy", "cart", "car t", "car", "nk", "dendritic",
+    # after the first v2 run: generic vaccine names collapse to one key and link unrelated vaccines
+    "dendritic vaccine", "dendritic cell vaccine", "dendritic cell vaccines", "dendritic cell", "tumor vaccine",
+    "tumor lysate vaccine", "cell vaccine", "peptide vaccine", "systemic chemotherapy", "neoadjuvant therapy",
+    "adjuvant therapy", "hypomethylating", "hypomethylating agent", "hma",
 }
 # chemotherapy regimen names (built from established drugs; matching on them links unrelated trials)
-_REGIMEN_RE = re.compile(r"^(m)?folf|^xel(ox|iri)$|^cape?ox$|chop\d*$|^r?cvp$|^abvd|beacopp|^r?ice$|^r?dhap|^pof$|^pac$|"
+_REGIMEN_RE = re.compile(r"^(m)?folf|^xel(ox|iri)$|^cape?ox$|chop\d*$|^r?cvp$|^abvd|beacopp|^r?ice$|^r?dhap|^pof$|^pac$|^fu?fa$|"
                          r"^r?gemox|^flot\d*$|^hypercvad|^(dd)?mvac$|^codoxm|^bep$|^vip$|^tpf$|^ec[fx]$|^eo[fx]$|"
                          r"^fec\d*$|^tac$|^cmf$|^vac$|^vdc$|^ivac$")
 # hand-written aliases for names whose own MeSH term is the alias (so they can't be learned)
@@ -220,7 +238,7 @@ _ONCOLOGY_RE = re.compile(r"cancer|carcinom|neoplas|tumou?r|lymphom|leukemi|leuk
                           r"gliom|glioblastom|blastoma|mesotheliom|malignan|metasta|"
                           r"hodgkin|macroglobulinemi|myelodysplas|myeloproliferative|lymphoproliferative|"
                           r"polycythemia vera|thrombocythemi|myelofibros|mycosis fungoides|sezary|mastocytos|"
-                          r"histiocytos|seminoma|teratoma|carcinoid|neuroendocrine|plasmacytoma", re.I)
+                          r"langerhans cell histiocytos|erdheim|seminoma|teratoma|carcinoid|neuroendocrine|plasmacytoma", re.I)
 _DOSE_RE = re.compile(r"\b\d+(\.\d+)?\s*(mg/kg|mg/m2|mg/m²|mcg|mg|ug|µg|g|ml|iu|units?|%)(?![a-z])", re.I)
 # v2: times and schedule positions ("6-hr", "30 min", "day 1", "days 1-14", "cycle 2")
 _TIME_RE = re.compile(r"\b\d+(\.\d+)?\s*-?\s*(hrs?|hours?|h|min|minutes?|days?|weeks?|wks?|cycles?)\b|"
@@ -355,10 +373,11 @@ def is_oncology(row) -> bool:
     Hamartoma, Tumor Virus Infections or Paraneoplastic Syndromes doesn't count."""
     terms = _lower_set(row.get("conditions_mesh_terms"))
     anc = _lower_set(row.get("condition_ancestors")) | terms
-    if anc & ONCOLOGY_ANCHORS:
-        return True
     text = list(terms) + [str(c) for c in (row.get("conditions") if isinstance(row.get("conditions"), (list, tuple, np.ndarray)) else [])]
-    return any(_ONCOLOGY_RE.search(t) for t in text)
+    names_cancer = any(_ONCOLOGY_RE.search(t) for t in text)
+    if terms & BENIGN_CONDITION_TERMS and not names_cancer:
+        return False                     # e.g. actinic keratosis, uterine fibroids: under Neoplasms but not cancer
+    return bool(anc & ONCOLOGY_ANCHORS) or names_cancer
 
 
 def _not_supportive(df) -> np.ndarray:
