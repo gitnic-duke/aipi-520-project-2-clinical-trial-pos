@@ -64,7 +64,7 @@ def build_features(df: pd.DataFrame, top_mesh: list[str] | None = None,
     """Return (X DataFrame, list of numeric cols, list of categorical cols, top_mesh used).
 
     Only hand-built tabular features (counts, flags, categories), so every model from class
-    can use them once categoricals are one-hot encoded (see encode() in train.py).
+    can use them once categoricals are one-hot encoded (see encode() below).
     """
     X = pd.DataFrame(index=df.index)
     X["phase_num"] = df["phase"].map(PHASE_MAP)

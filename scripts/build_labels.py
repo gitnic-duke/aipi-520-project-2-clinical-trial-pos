@@ -1,4 +1,4 @@
-"""Build the Phase 2 -> 3 cohort, labels, label checks and history features (PRs 3 and 5).
+"""Build the Phase 2 -> 3 cohort, labels, label checks and history features.
 
 Writes, into WORK_DIR (the shared Drive folder):
   cohort_labels.parquet      nctid, label, label_source, label_reason, matched_phase3_nct, years_to_phase3,
@@ -17,6 +17,7 @@ Usage (repo root):
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -26,10 +27,29 @@ import pandas as pd
 from trialpos import data, history as H, labels as L
 
 
-def build(work_dir, source="api", background="any_oncology", horizon_years=7, cto=L.CTO_PHASE2_URL, write=True):
+def snapshot_date(work, source="api"):
+    """Date of the data snapshot: when the raw API download was last written (else the parsed cache, else today).
+
+    The 7-year window must end on the day the data was downloaded, not on the day the labels are built:
+    a Phase 3 registered after the download can't be in the data.
+    """
+    for pattern in ["api_studies*.jsonl.gz", "api_studies.state.json", f"trials_{source}_v2.pkl", f"trials_{source}.pkl"]:
+        files = sorted(work.glob(pattern))
+        if files:
+            newest = max(files, key=lambda f: f.stat().st_mtime)
+            return pd.Timestamp(datetime.fromtimestamp(newest.stat().st_mtime)).normalize(), newest.name
+    return pd.Timestamp.today().normalize(), "today (no snapshot file found)"
+
+
+def build(work_dir, source="api", background="any_oncology", horizon_years=7, cto=L.CTO_PHASE2_URL, write=True,
+          as_of=None):
     work = Path(work_dir)
     trials = data.load_trials(work, source=source)
-    co, funnel = L.cohort(trials, horizon_years=horizon_years, return_funnel=True)
+    if as_of is None:
+        as_of, from_file = snapshot_date(work, source)
+        print(f"snapshot date {as_of.date()} (from {from_file})")
+    as_of = pd.Timestamp(as_of)
+    co, funnel = L.cohort(trials, horizon_years=horizon_years, as_of=as_of, return_funnel=True)
     alias = L.build_alias_map(trials)
     known = ["lbh589", "rad001", "zd6474", "pci32765", "erbitux", "abraxane", "130nmalbuminboundpaclitaxel"]
     print(f"\nlearned {len(alias)} drug-name aliases; examples:", {k: alias.get(k) for k in known})
@@ -61,7 +81,7 @@ def build(work_dir, source="api", background="any_oncology", horizon_years=7, ct
     print("\nTop 'new drugs' among positives (check for non-drugs):\n",
           labeled[labeled.label == 1].new_drugs.str.split("; ").explode().value_counts().head(25).to_string())
 
-    # PR 5: agreement with CTO's automatically generated labels (Gao et al.)
+    # agreement with CTO's automatically generated labels (Gao et al.)
     vs_cto = vs_cto_score = None
     if cto:
         try:
@@ -77,7 +97,7 @@ def build(work_dir, source="api", background="any_oncology", horizon_years=7, ct
         except Exception as e:                       # no network, file moved, columns changed
             print(f"\n[CTO comparison skipped: {e}]")
 
-    # PR 5: sheet for manual checking (Daniel), and history features for modeling
+    # sheet for manual checking, and history features for modeling
     sheet = L.handcheck_sample(lab, trials)
     hist = H.history_features(trials, co, lab, alias=alias)
     hist_l = hist[hist.nctid.isin(labeled.nctid)]
@@ -111,13 +131,14 @@ def build(work_dir, source="api", background="any_oncology", horizon_years=7, ct
             hist.to_parquet(hout, index=False)
         except ImportError:
             hout = hout.with_suffix(".csv"); hist.to_csv(hout, index=False)
-        json.dump({"n_cohort": int(len(co)), "n_labeled": rep["n_labeled"], "base_rate": rep["base_rate"],
+        summary = {"n_cohort": int(len(co)), "n_labeled": rep["n_labeled"], "base_rate": rep["base_rate"],
                    "background_rule": background,
-                   "horizon_years": horizon_years,
+                   "horizon_years": horizon_years, "snapshot_date": str(as_of.date()),
                    "cto_overlap": vs_cto["n_overlap"] if vs_cto else None,
                    "cto_agreement": vs_cto["agreement"] if vs_cto else None,
-                   "cto_score_agreement": vs_cto_score["agreement"] if vs_cto_score else None},
-                  open(rdir / "summary.json", "w"), indent=2)
+                   "cto_score_agreement": vs_cto_score["agreement"] if vs_cto_score else None}
+        with open(rdir / "summary.json", "w") as f:
+            json.dump(summary, f, indent=2)
         print(f"\nwrote {out}, {hout} and {rdir}/")
     return lab, rep, funnel, hist
 
@@ -130,6 +151,8 @@ if __name__ == "__main__":
     ap.add_argument("--horizon", type=float, default=7, help="years a drug has to reach Phase 3 (0 = no limit)")
     ap.add_argument("--cto", default=L.CTO_PHASE2_URL, help="CTO phase 2 CSV path or URL")
     ap.add_argument("--no-cto", action="store_true", help="skip the CTO comparison")
+    ap.add_argument("--as-of", default=None,
+                    help="snapshot date YYYY-MM-DD (default: when the raw download was last written)")
     a = ap.parse_args()
     build(a.work_dir, source=a.source, background=a.background, horizon_years=a.horizon or None,
-          cto=None if a.no_cto else a.cto)
+          cto=None if a.no_cto else a.cto, as_of=a.as_of)

@@ -5,7 +5,7 @@ Temporal split (default): train on trials that started before `test_start_year`,
 later ones. Random split: train_test_split(test_size=0.2). Medians, one-hot columns, the
 MeSH vocabulary and the StandardScaler are all fit on TRAIN only.
 
-PR 4: optional history features (history_features.parquet from PR 5), joined on nctid. The counts are very
+Optional history features (history_features.parquet from scripts/build_labels.py), joined on nctid. The counts are very
 skewed (a few sponsors have thousands of earlier trials), so they enter as log1p(count). They only use trials
 that started before each trial, so they are start-time information like the design features.
 """

@@ -52,9 +52,9 @@ def test_pipeline_runs():
         specs = {k: v for k, v in models.model_specs().items() if k in ("logreg", "tree")}
         preds, cv_score, best_params, fitted, probs = models.run_models(S, specs, ensembles=False)
         comp = evaluate.evaluate(S["yte"], preds, {})
-        assert set(comp.model) == {"majority_baseline", "logreg", "tree"}
+        assert set(comp.model) == {"majority_baseline", "logreg", "tree"} and "cv_acc" not in comp.columns
         assert len(evaluate.accuracy_by_phase(df, S, preds)) > 0
-        # PR 2: probabilities, metrics, baselines, calibration
+        # probabilities, metrics, baselines, calibration
         assert all(((p >= 0) & (p <= 1)).all() for p in probs.values())
         probs["phase_baseline"] = evaluate.phase_baseline_probs(df, S)
         tab = evaluate.prob_metrics(S["yte"], probs, cv_score)
@@ -65,19 +65,26 @@ def test_pipeline_runs():
         for f in (evaluate.plot_pr_curves, evaluate.plot_roc_curves, evaluate.plot_calibration):
             f(S["yte"], probs)
         assert len(evaluate.leakage_audit(df, S)) > 0
-        # PR 4: history features join as log1p columns
+        # history features join as log1p columns
         import numpy as np, pandas as pd
         hist = pd.DataFrame({"nctid": df.nctid, "sponsor_prior_trials": np.arange(len(df))})
         S2 = split.make_split(df, split="temporal", test_start_year=2015, history=hist, drop_features=["start_year"])
         assert "log1p_sponsor_prior_trials" in S2["Xtr"].columns and "start_year" not in S2["Xtr"].columns
         evaluate.save_results(Path(tmp) / "run", df, S, preds, comp, probs=probs, prob_table=tab)
-        assert (Path(tmp) / "run" / "metrics.json").exists()
-        # PR 6: SHAP (or permutation fallback), error analysis, figure saving
+        import json
+        metrics = json.loads((Path(tmp) / "run" / "metrics.json").read_text())   # strict JSON: NaN written as null
+        assert metrics["base_rate"]["cv_score"] is None
+        dep, _ = evaluate.depth_curve(S, depths=(1, 3, None))
+        assert {"train_pr_auc", "test_pr_auc", "train_acc"} <= set(dep.columns)
+        # SHAP (or permutation fallback), error analysis, figure saving
         fitted_lr = {"logreg": fitted["logreg"]}
         shap_tab, fig, method = evaluate.shap_summary(fitted_lr, S, "logreg", scale=True)
         assert len(shap_tab) == S["Xte"].shape[1] and method in ("shap", "permutation")
-        errs = evaluate.error_analysis(df, S, probs, "logreg", n=5)
-        assert len(errs) == 5 and "verdict" in errs.columns
+        errs = evaluate.error_analysis(df, S, probs, "logreg", n=6)
+        assert len(errs) == 6 and "verdict" in errs.columns
+        assert errs.kind.str.startswith("missed").sum() == 3 and errs.kind.str.startswith("false").sum() == 3
+        lowest_pos = np.sort(np.round(probs["logreg"][S["yte"] == 1], 3))[:3]
+        assert np.allclose(np.sort(errs[errs.label == 1].prob.values), lowest_pos)
         evaluate.save_figures(Path(tmp) / "run", {"shap": fig})
         assert (Path(tmp) / "run" / "figures" / "shap.png").exists()
 

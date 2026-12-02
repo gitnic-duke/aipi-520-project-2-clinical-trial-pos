@@ -1,7 +1,11 @@
 """
-Labels. Moved from Daniel's notebook, section 2 (unchanged).
+Labels.
 
-Two labeling options (matching the project brief):
+Main label (used for every final result): `progression_labels` - does a new drug in a Phase 2 (or Phase 1/2)
+oncology trial reach a Phase 3 or Phase 2/3 trial for an overlapping cancer within 7 years? `cohort` picks the
+trials; `label_report`, `cto_labels`, `agreement` and `handcheck_sample` check the labels.
+
+Earlier options from Daniel's notebook (section 2, unchanged), kept to reproduce the first all-phase run:
 
 1. `labels_from_top`  - join an existing labeled set (TOP benchmark, Fu et al. 2022,
    github.com/futianfan/clinical-trial-outcome-prediction, data/phase_*_{train,valid,test}.csv;
@@ -92,7 +96,7 @@ def labels_from_top(paths) -> pd.DataFrame:
 
 
 
-# ---------------------------------------------------------------- PR 3: Phase 2 -> 3 progression labels
+# ---------------------------------------------------------------- Phase 2 -> 3 progression labels (main label)
 """
 Progression labels (the project's main label).
 
@@ -420,7 +424,7 @@ def attach_labels(trials: pd.DataFrame, lab: pd.DataFrame, phase: str | None = N
     return df.reset_index(drop=True)
 
 
-# ---------------------------------------------------------------- PR 5: label checks
+# ---------------------------------------------------------------- label checks
 CTO_PHASE2_URL = "https://huggingface.co/datasets/chufangao/CTO/raw/main/phase2_CTO_rf.csv"
 
 
