@@ -1,0 +1,9 @@
+features,model,cv_score,pr_auc,roc_auc,brier,mean_pred
+with start_year,base_rate,,0.102,0.5,0.093,0.132
+with start_year,logreg,0.353,0.292,0.729,0.084,0.081
+with start_year,random_forest,0.373,0.268,0.748,0.088,0.158
+with start_year,grad_boost,0.347,0.261,0.732,0.088,0.149
+without start_year,base_rate,,0.102,0.5,0.093,0.132
+without start_year,logreg,0.327,0.268,0.727,0.091,0.162
+without start_year,random_forest,0.382,0.255,0.742,0.091,0.174
+without start_year,grad_boost,0.327,0.241,0.737,0.093,0.162

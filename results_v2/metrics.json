@@ -1,0 +1,65 @@
+{
+  "base_rate": {
+    "cv_score": null,
+    "pr_auc": 0.102,
+    "pr_auc_lift": 1.0,
+    "roc_auc": 0.5,
+    "brier": 0.093,
+    "mean_pred": 0.132,
+    "test_rate": 0.102
+  },
+  "logreg": {
+    "cv_score": 0.353,
+    "pr_auc": 0.292,
+    "pr_auc_lift": 2.857,
+    "roc_auc": 0.729,
+    "brier": 0.084,
+    "mean_pred": 0.081,
+    "test_rate": 0.102
+  },
+  "random_forest": {
+    "cv_score": 0.373,
+    "pr_auc": 0.268,
+    "pr_auc_lift": 2.621,
+    "roc_auc": 0.748,
+    "brier": 0.088,
+    "mean_pred": 0.158,
+    "test_rate": 0.102
+  },
+  "grad_boost": {
+    "cv_score": 0.347,
+    "pr_auc": 0.261,
+    "pr_auc_lift": 2.55,
+    "roc_auc": 0.732,
+    "brier": 0.088,
+    "mean_pred": 0.149,
+    "test_rate": 0.102
+  },
+  "phase_baseline": {
+    "cv_score": null,
+    "pr_auc": 0.103,
+    "pr_auc_lift": 1.011,
+    "roc_auc": 0.506,
+    "brier": 0.093,
+    "mean_pred": 0.133,
+    "test_rate": 0.102
+  },
+  "random_forest_platt": {
+    "cv_score": null,
+    "pr_auc": 0.276,
+    "pr_auc_lift": 2.696,
+    "roc_auc": 0.753,
+    "brier": 0.088,
+    "mean_pred": 0.16,
+    "test_rate": 0.102
+  },
+  "random_forest_isotonic": {
+    "cv_score": null,
+    "pr_auc": 0.269,
+    "pr_auc_lift": 2.627,
+    "roc_auc": 0.751,
+    "brier": 0.091,
+    "mean_pred": 0.162,
+    "test_rate": 0.102
+  }
+}

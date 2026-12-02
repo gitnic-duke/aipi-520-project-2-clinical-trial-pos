@@ -102,6 +102,17 @@ Known label noise: procedures or regimen abbreviations occasionally counted as d
 passing the oncology filter, and Phase 3 trials planned in parallel with the Phase 2. Agreement with CTO's
 automated Phase 2 → 3 links is 74% (kappa 0.20).
 
+## Label versions
+
+- **v1 (frozen):** the labels behind `results/`. Files at the top of `trial_work/`; code on `main` at commit
+  f33fa69.
+- **v2 (cleaned, after a 40-trial hand-check):** stricter drug names (route and timing words, cell procedures,
+  drug classes), a stricter cancer filter (Neoplasms reached only through Cysts doesn't count), organ-system terms
+  no longer count as the same cancer, and supportive-care trials and trials started before 2000 are left out.
+  `build_labels.py` writes these to `trial_work/labels_v2/`, together with a comparison to v1
+  (`label_report/v1_vs_this_*.csv`). In the notebook, set `LABEL_DIR = "labels_v2"` to model on them; results are
+  saved to a separate folder.
+
 ## Working rules
 
 - One branch and one PR per task; squash-merge into `main`.

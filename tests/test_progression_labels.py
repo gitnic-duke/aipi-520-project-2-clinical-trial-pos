@@ -15,7 +15,8 @@ LUNG = (["Carcinoma, Non-Small-Cell Lung", "Lung Neoplasms"], ["Neoplasms", "Lun
 BREAST = (["Breast Neoplasms"], ["Neoplasms", "Breast Diseases"])
 
 
-def trial(nct, phase, start, drugs, cond=LUNG, status="Completed", end=None, mesh_drugs=(), types=("Drug",)):
+def trial(nct, phase, start, drugs, cond=LUNG, status="Completed", end=None, mesh_drugs=(), types=("Drug",),
+          purpose="Treatment"):
     start = pd.Timestamp(start)
     return {
         "nctid": nct, "phase": phase, "overall_status": status, "study_type": "Interventional",
@@ -25,7 +26,7 @@ def trial(nct, phase, start, drugs, cond=LUNG, status="Completed", end=None, mes
         "intervention_types": sorted(set(types)), "intervention_names": list(drugs),
         "intervention_mesh_terms": list(mesh_drugs), "conditions": [c for c in cond[0]],
         "conditions_mesh_terms": list(cond[0]), "condition_ancestors": list(cond[1]),
-        "brief_title": nct, "lead_sponsor": "x",
+        "brief_title": nct, "lead_sponsor": "x", "primary_purpose": purpose,
     }
 
 
@@ -79,6 +80,29 @@ ROWS = [
     # 17. salt name of an established drug is background, not new
     trial("P3_soraf", "Phase 3", "2006-01-01", ["Sorafenib"]),
     trial("P2_soraf", "Phase 2", "2010-01-01", ["Sorafenib Tosylate"]),
+    # ---- v2 rules (from the hand-check)
+    # 18. route prefix on a background drug: "Intraperitoneal Gemcitabine" == gemcitabine -> excluded
+    trial("P3_gem_old", "Phase 3", "2004-01-01", ["Gemcitabine"]),
+    trial("P2_ip_gem", "Phase 2", "2010-01-01", ["Intraperitoneal Gemcitabine"]),
+    # 19. cell procedures filed as Biological are not drugs -> no drug names
+    trial("P2_bmt", "Phase 2", "2010-01-01", ["Donor Lymphocyte Infusion (DLI)", "Hematopoietic Stem Cell Transplant (HSCT)"],
+          types=("Biological",)),
+    # 20. polycystic ovary syndrome reaches Neoplasms only through Cysts: not oncology, not in cohort or evidence
+    trial("P2_pcos", "Phase 2", "2010-01-01", ["Drug P"], cond=(["Polycystic Ovary Syndrome"],
+          ["Ovarian Cysts", "Cysts", "Neoplasms", "Ovarian Diseases", "Gonadal Disorders"])),
+    trial("P2_onc_anchor", "Phase 2", "2010-01-01", ["Drug Q"], cond=(["Thymoma"],
+          ["Neoplasms by Histologic Type", "Neoplasms"])),
+    # 21. GIST vs gastric adenocarcinoma share only "Gastrointestinal Neoplasms" -> no overlap -> 0
+    trial("P2_gist", "Phase 2", "2010-01-01", ["Drug E"], cond=(["Gastrointestinal Stromal Tumors", "Gastrointestinal Neoplasms"],
+          ["Neoplasms by Site", "Neoplasms"])),
+    trial("P3_gastric", "Phase 3", "2013-01-01", ["Drug E"], cond=(["Stomach Neoplasms", "Gastrointestinal Neoplasms"],
+          ["Neoplasms by Site", "Neoplasms"])),
+    # 22. supportive care: the Phase 2 is left out; a supportive-care Phase 3 isn't evidence
+    trial("P2_support", "Phase 2", "2010-01-01", ["Minocycline"], purpose="Supportive Care"),
+    trial("P2_K", "Phase 2", "2010-01-01", ["Drug K"]),
+    trial("P3_K_support", "Phase 3", "2012-01-01", ["Drug K"], purpose="Supportive Care"),
+    # 23. started before 2000 (drug histories incomplete) -> not in cohort
+    trial("P2_1998", "Phase 2", "1998-03-01", ["Drug O"], end="2006-01-01"),
 ]
 TRIALS = pd.DataFrame(ROWS)
 
@@ -140,6 +164,62 @@ def test_alias_map():
     assert L.drug_keys(row, alias) == {"selumetinib", "albuminboundpaclitaxel"}
 
 
+def test_v2_rules():
+    co = L.cohort(TRIALS)
+    ids = set(co.nctid)
+    assert "P2_onc_anchor" in ids and not ids & {"P2_pcos", "P2_support", "P2_1998"}
+    assert not L.is_oncology(TRIALS.set_index("nctid").loc["P2_pcos"]) and L._is_oncology_v1(TRIALS.set_index("nctid").loc["P2_pcos"])
+    lab = L.progression_labels(TRIALS)
+    ip = get(lab, "P2_ip_gem")
+    assert np.isnan(ip.label) and ip.label_reason == "excluded:no_new_drug" and ip.background_drugs == "gemcitabine"
+    assert get(lab, "P2_bmt").label_reason == "excluded:no_drug_names"
+    assert get(lab, "P2_gist").label == 0                                 # only "Gastrointestinal Neoplasms" shared
+    assert get(lab, "P2_K").label == 0                                    # supportive-care Phase 3 isn't evidence
+    assert get(lab, "P2_X").matched_condition == "carcinoma, non-small-cell lung; lung neoplasms"
+    # benign / precancerous under Neoplasms; MDS named only in the condition text
+    ak = {"conditions": ["Actinic Keratosis"], "conditions_mesh_terms": ["Keratosis, Actinic"],
+          "condition_ancestors": ["Precancerous Conditions", "Neoplasms", "Skin Diseases"]}
+    fib = {"conditions": ["Uterine Fibroids"], "conditions_mesh_terms": ["Leiomyoma"],
+           "condition_ancestors": ["Neoplasms, Muscle Tissue", "Neoplasms by Histologic Type", "Neoplasms"]}
+    lms = {"conditions": ["Leiomyosarcoma"], "conditions_mesh_terms": ["Leiomyosarcoma", "Leiomyoma"],
+           "condition_ancestors": ["Neoplasms by Histologic Type", "Neoplasms"]}
+    mds = {"conditions": ["Myelodysplastic Syndromes"], "conditions_mesh_terms": ["Myelodysplastic Syndromes"],
+           "condition_ancestors": ["Bone Marrow Diseases", "Hematologic Diseases"]}
+    assert not L.is_oncology(ak) and not L.is_oncology(fib) and L.is_oncology(lms) and L.is_oncology(mds)
+    assert L.clean_drug_name("Autologous dendritic cell vaccine") == set() and L.clean_drug_name("FUFA") == set()
+    assert L.clean_drug_name("Systemic chemotherapy") == set()
+    # name cleaning cases found in the hand-check
+    assert L.clean_drug_name("Prolonged 6-hr infusion of gemcitabine") == {"gemcitabine"}
+    assert L.clean_drug_name("neoadjuvant docetaxel/cisplatin/fluorouracil") == {"docetaxel", "cisplatin", "fluorouracil"}
+    assert L.clean_drug_name("No neoadjuvant chemotherapy before definitive CCRT") == set()
+    assert L.clean_drug_name("Glevec is the brand name for imatinib") == {"glevec", "imatinib"}
+    assert L.clean_drug_name("Targeted Molecular Therapy") == set() and L.clean_drug_name("Tyrosine Kinase Inhibitor") == set()
+    assert L.clean_drug_name("Bevacizumab 15 mg/kg day 1") == {"bevacizumab"}
+    assert L.clean_drug_name("Nivolumab 3 mg/kg every 2 weeks") == {"nivolumab"}
+    assert L.clean_drug_name("Pembrolizumab combination") == {"pembrolizumab"}
+    assert L.clean_drug_name("CTL019 T cells") == {"ctl019"} and L.clean_drug_name("T-DM1") == {"tdm1"}
+    assert L.clean_drug_name("Vitamin D3") == {"vitamind3"} and L.clean_drug_name("CAR T cells") == set()
+    assert L.clean_drug_name("Transarterial chemoembolization") == set() and L.clean_drug_name("Cystectomy") == set()
+    assert L._mesh_drug_keys({"intervention_mesh_terms": ["Adjuvants, Immunologic", "Molecular Targeted Therapy",
+                                                          "Betibeglogene autotemcel", "Sugars", "Panobinostat"]}) == {"panobinostat"}
+
+
+def test_compare_versions():
+    new = L.progression_labels(TRIALS)
+    old = pd.concat([new[new.nctid != "P2_ip_gem"],
+                     pd.DataFrame([{"nctid": "P2_pcos", "label": 1.0, "label_reason": "advanced_to_phase3"},
+                                   {"nctid": "P2_support", "label": 0.0, "label_reason": "no_later_phase3"},
+                                   {"nctid": "P2_ip_gem", "label": 1.0, "label_reason": "advanced_to_phase3"}])],
+                    ignore_index=True)
+    cmp = L.compare_versions(TRIALS, old, new)
+    ch = cmp["changed"].set_index("nctid")
+    assert ch.loc["P2_pcos", "why_left_cohort"] == "not cancer (v2 oncology rule)"
+    assert ch.loc["P2_support", "why_left_cohort"] == "supportive care"
+    assert ch.loc["P2_ip_gem", "old"] == "advanced" and ch.loc["P2_ip_gem", "new"] == "excluded"
+    now = cmp["summary"]["old_positives_now"]
+    assert now["not in cohort"] == 1 and now["excluded"] == 1 and now["advanced"] == int((new.label == 1).sum())
+
+
 def test_labels_condition_background():
     lab = L.progression_labels(TRIALS, background="condition")
     v = get(lab, "P2_V_lung")
@@ -155,6 +235,6 @@ def test_report():
 
 
 if __name__ == "__main__":
-    test_cohort(); test_labels_default(); test_no_horizon(); test_alias_map()
+    test_cohort(); test_labels_default(); test_no_horizon(); test_alias_map(); test_v2_rules(); test_compare_versions()
     test_labels_condition_background(); test_report()
     print("progression label tests passed")
