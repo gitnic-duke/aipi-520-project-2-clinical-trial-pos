@@ -113,6 +113,19 @@ Decisions (see project_notes.md for the reasoning):
   * Cohort: Phase 2 plus Phase 1/2 (flagged in `is_phase12`), drug or biologic, oncology, final status
     (Completed / Terminated / Withdrawn), primary completion 2005-2019.
   * Placebo, standard-of-care and similar non-drug names are dropped before matching.
+
+Label v2 (after the 40-trial hand-check, Dec 2026; the frozen v1 labels are on main at commit f33fa69):
+  * Drug names: timing and route words (neoadjuvant, intraperitoneal, prolonged ... infusion) and filler words are
+    stripped, "X is the brand name for Y" is split, cell procedures filed as Biological (DLI, stem cell transplant,
+    CD34+ cells), surgical and embolization procedures, drug classes ("targeted therapy", "TKI") and junk keys
+    (placebo variants, "sugars", "quality of life") are dropped.
+  * Oncology: a trial counts only if its MeSH terms sit under a real-cancer branch of Neoplasms (by site, by
+    histologic type, ...), not only under Cysts, Hamartoma, Tumor Virus Infections or Paraneoplastic Syndromes
+    (polycystic ovary syndrome reached Neoplasms through Cysts). Applies to cohort and evidence trials.
+  * Overlap: organ-system and histology-family terms ("Gastrointestinal Neoplasms", "Leukemia", "Carcinoma,
+    Squamous Cell") no longer count as the same cancer. The shared term is kept in `matched_condition`.
+  * Cohort and evidence: supportive-care trials (primary purpose "Supportive Care") are left out, and cohort trials
+    must have started in 2000 or later (earlier drug histories are missing from the registry).
 """
 from collections import defaultdict
 
@@ -126,7 +139,28 @@ GENERIC_CONDITION_TERMS = {
     "neoplasms", "neoplasm metastasis", "neoplasms, second primary", "neoplastic processes",
     "carcinoma", "adenocarcinoma", "recurrence", "disease", "syndrome", "neoplasm, residual",
     "neoplasms, multiple primary", "tumors", "cancer", "solid tumor", "solid tumors",
+    # v2: organ-system and histology-family terms that span unrelated cancers (GIST vs gastric adenocarcinoma
+    # matched through "Gastrointestinal Neoplasms"; hypereosinophilic syndrome vs hairy cell leukemia through "Leukemia")
+    "neoplasms by site", "neoplasms by histologic type", "digestive system neoplasms", "gastrointestinal neoplasms",
+    "head and neck neoplasms", "thoracic neoplasms", "respiratory tract neoplasms", "urogenital neoplasms",
+    "genital neoplasms, female", "genital neoplasms, male", "endocrine gland neoplasms", "nervous system neoplasms",
+    "skin neoplasms", "hematologic neoplasms", "neoplasms, glandular and epithelial", "neoplasms, squamous cell",
+    "carcinoma, squamous cell", "neoplasms, germ cell and embryonal", "neoplasms, connective and soft tissue",
+    "neoplasms, connective tissue", "neoplasms, nerve tissue", "neuroendocrine tumors", "leukemia", "lymphoma",
+    "lymphoproliferative disorders", "immunoproliferative disorders", "precancerous conditions",
+    "paraneoplastic syndromes", "cysts", "metastatic cancer", "advanced cancer", "malignancy", "malignancies",
 }
+# v2: Neoplasms sub-branches that mark a real cancer (a trial reaching "Neoplasms" only through Cysts, Hamartoma,
+# Tumor Virus Infections or Paraneoplastic Syndromes is not counted as oncology)
+ONCOLOGY_ANCHORS = {
+    "neoplasms by site", "neoplasms by histologic type", "neoplastic processes", "neoplasms, multiple primary",
+    "neoplasms, second primary", "neoplasms, radiation-induced", "neoplasms, hormone-dependent",
+    "neoplasms, post-traumatic", "neoplastic syndromes, hereditary", "precancerous conditions",
+    "pregnancy complications, neoplastic", "neoplasm metastasis",
+}
+LABEL_VERSION = "v2"           # build_labels.py writes to trial_work/labels_v2/ (the frozen v1 files stay put)
+SUPPORTIVE_PURPOSES = {"supportive care"}
+MIN_START_YEAR = 2000
 # intervention names / MeSH terms that are not a drug being tested (compared after norm_key())
 NON_DRUG_TERMS = {
     "placebo", "placebos", "saline", "normal saline", "sodium chloride", "vehicle", "sham",
@@ -147,9 +181,25 @@ NON_DRUG_TERMS = {
     "dexamethasone", "methylprednisolone",
     # added after the second run
     "plerixafor", "donor lymphocyte", "donor lymphocytes", "donor lymphocyte infusions",
+    # v2 (hand-check): cell procedures filed as "Biological", drug classes and arm-level categories, junk keys
+    "dli", "hsct", "sct", "asct", "allohsct", "autohsct", "cells", "cd34", "cd34 cells", "stem cells",
+    "betibeglogene autotemcel",            # registry MeSH maps "CD34+ selected cells" to this thalassemia product
+    "molecular targeted therapy", "targeted molecular", "molecular targeted", "targeted therapy", "targeted",
+    "targeted agent", "targeted agents", "tyrosine kinase inhibitor", "tyrosine kinase inhibitors", "tki", "tkis",
+    "kinase inhibitor", "kinase inhibitors", "protein kinase inhibitors", "antineoplastic agents",
+    "antineoplastic combined chemotherapy protocols", "immunotherapy", "adjuvants, immunologic",
+    "immunologic adjuvants", "drug therapy", "drug", "hormone therapy", "hormonal therapy", "hormone",
+    "hormonal", "endocrine therapy", "endocrine", "other treatment", "other", "biological therapy", "biological",
+    "antibodies, monoclonal", "monoclonal antibody", "monoclonal antibodies", "antibodies", "vaccine", "vaccines",
+    "cancer vaccines", "immune checkpoint inhibitors", "checkpoint inhibitor", "checkpoint inhibitors",
+    "angiogenesis inhibitors", "cytotoxic chemotherapy", "cytotoxic", "systemic", "platinum",
+    "platinum-based chemotherapy", "taxane", "taxanes", "anthracycline", "anthracyclines", "steroids",
+    "corticosteroids", "antibiotics", "anti-bacterial agents", "analgesics", "antiemetics", "best available therapy",
+    "investigational", "study drug", "experimental", "sugars", "sugar", "sugar pill", "quality of life", "day",
+    "definitive", "ccrt", "crt", "chemoradiation", "chemoradiotherapy", "cart", "car t", "car", "nk", "dendritic",
 }
 # chemotherapy regimen names (built from established drugs; matching on them links unrelated trials)
-_REGIMEN_RE = re.compile(r"^(m)?folf|^xel(ox|iri)$|^cape?ox$|chop\d*$|^r?cvp$|^abvd|beacopp|^r?ice$|^r?dhap|"
+_REGIMEN_RE = re.compile(r"^(m)?folf|^xel(ox|iri)$|^cape?ox$|chop\d*$|^r?cvp$|^abvd|beacopp|^r?ice$|^r?dhap|^pof$|^pac$|"
                          r"^r?gemox|^flot\d*$|^hypercvad|^(dd)?mvac$|^codoxm|^bep$|^vip$|^tpf$|^ec[fx]$|^eo[fx]$|"
                          r"^fec\d*$|^tac$|^cmf$|^vac$|^vdc$|^ivac$")
 # hand-written aliases for names whose own MeSH term is the alias (so they can't be learned)
@@ -157,20 +207,39 @@ MANUAL_ALIASES = {
     "130nmalbuminboundpaclitaxel": "albuminboundpaclitaxel", "nabpaclitaxel": "albuminboundpaclitaxel",
     "abi007": "albuminboundpaclitaxel", "paclitaxelalbuminstabilizednanoparticleformulation": "albuminboundpaclitaxel",
     "azd6244": "selumetinib", "arry142886": "selumetinib",
+    "alphainterferon": "interferonalpha", "interferonalfa": "interferonalpha",   # v2
 }
 # MeSH terms for procedures and lab methods (they show up in the intervention MeSH list)
 _NON_DRUG_RE = re.compile(r"technique|chain reaction|analysis|assay|imaging|tomography|cytometry|biopsy|"
                           r"questionnaire|microscopy|profiling|sequencing|staining|immunohistochem|chromatograph|"
-                          r"spectrometr|transplantation|radiotherap|surgical|diagnostic", re.I)
+                          r"spectrometr|transplantation|radiotherap|surgical|diagnostic|"
+                          # v2: cell procedures and surgical / embolization procedures
+                          r"transplant|stem cell|bone marrow|cord blood|apheresis|cell infusion|lymphocyte infusion|"
+                          r"depleted|ectomy|otomy|resection|embolization|ablation|quality of life|chemoradi", re.I)
 _ONCOLOGY_RE = re.compile(r"cancer|carcinom|neoplas|tumou?r|lymphom|leukemi|leukaemi|melanom|myelom|sarcom|"
-                          r"gliom|glioblastom|blastoma|mesotheliom|malignan|metasta", re.I)
-_DOSE_RE = re.compile(r"\b\d+(\.\d+)?\s*(mg|mcg|ug|µg|g|ml|mg/kg|mg/m2|mg/m²|iu|units?|%)\b", re.I)
+                          r"gliom|glioblastom|blastoma|mesotheliom|malignan|metasta|"
+                          r"hodgkin|macroglobulinemi|myelodysplas|myeloproliferative|lymphoproliferative|"
+                          r"polycythemia vera|thrombocythemi|myelofibros|mycosis fungoides|sezary|mastocytos|"
+                          r"histiocytos|seminoma|teratoma|carcinoid|neuroendocrine|plasmacytoma", re.I)
+_DOSE_RE = re.compile(r"\b\d+(\.\d+)?\s*(mg/kg|mg/m2|mg/m²|mcg|mg|ug|µg|g|ml|iu|units?|%)(?![a-z])", re.I)
+# v2: times and schedule positions ("6-hr", "30 min", "day 1", "days 1-14", "cycle 2")
+_TIME_RE = re.compile(r"\b\d+(\.\d+)?\s*-?\s*(hrs?|hours?|h|min|minutes?|days?|weeks?|wks?|cycles?)\b|"
+                      r"\b(days?|weeks?|cycles?)\s*\d+(\s*(-|,|&|and|to)\s*\d+)*\b|\bd\d+(\s*[-,&]\s*\d+)+\b", re.I)
+_LONE_T_RE = re.compile(r"(?<![\w-])t(?![\w-])")      # "CTL019 T cells" -> "ctl019", keeps "T-DM1"
 _FORM_WORDS = re.compile(r"\b(tablets?|capsules?|injections?|infusions?|oral|intravenous|iv|subcutaneous|sc|po|"
                          r"dose|doses|dosing|high|low|arm|cohort|regimen|therapy|treatment|hydrochloride|hcl|"
                          r"dihydrochloride|hydrobromide|sodium|disodium|potassium|calcium|mesylate|mesilate|"
                          r"dimesylate|sulfate|acetate|citrate|maleate|tartrate|phosphate|tosylate|ditosylate|"
                          r"malate|besylate|succinate|fumarate|bromide|chloride|lactate|gluconate|"
-                         r"monohydrate|trihydrate)\b", re.I)
+                         r"monohydrate|trihydrate|"
+                         # v2: timing, route and schedule words, filler words, imaging words
+                         r"neoadjuvant|adjuvant|intraperitoneal|intravesical|intrathecal|intratumou?ral|intralesional|"
+                         r"intra-?arterial|hepatic arterial|ip|prolonged|continuous|extended|infusional|bolus|"
+                         r"hrs?|hours?|minutes?|days?|daily|weekly|weeks?|cycles?|metronomic|maintenance|induction|"
+                         r"consolidation|salvage|combination|combined|monotherapy|alone|single|agent|"
+                         r"brand|names?|generic|of|the|for|in|on|at|by|followed|then|pet|ct|scan|every|q\d?w|qd|bid|tid|"
+                         r"cells?|selected|autologous|allogeneic)\b", re.I)
+_NEGATION_RE = re.compile(r"^\s*(no|without|none)\b")    # v2: arm names like "no chemo before definitive CCRT"
 
 
 def norm_key(s) -> str:
@@ -183,7 +252,7 @@ _NON_DRUG_KEYS = {norm_key(t) for t in NON_DRUG_TERMS}
 
 
 def _is_drug_key(k: str, original: str = "") -> bool:
-    return (len(k) >= 3 and not k.isdigit() and k not in _NON_DRUG_KEYS
+    return (len(k) >= 3 and not k.isdigit() and k not in _NON_DRUG_KEYS and "placebo" not in k
             and not _NON_DRUG_RE.search(original or k) and not _REGIMEN_RE.search(k))
 
 
@@ -196,11 +265,18 @@ def clean_drug_name(name: str) -> set:
     Returns normalized keys (see norm_key)."""
     if not name:
         return set()
-    t = name.lower()
-    pieces = re.split(r"[()\[\]+/;,]|\band\b|\bwith\b|\bplus\b|\bvs\.?\b|\bversus\b", t)
+    t = _TIME_RE.sub(" ", _DOSE_RE.sub(" ", name.lower()))     # v2: before splitting, so "mg/kg" stays whole
+    pieces = re.split(r"[()\[\]+/;,]|\band\b|\bwith\b|\bplus\b|\bvs\.?\b|\bversus\b|"
+                      r"\bis\b|\bare\b|\b(?:also )?known as\b|\baka\b", t)
     out = set()
     for p in pieces:
-        p = _FORM_WORDS.sub(" ", _DOSE_RE.sub(" ", p))
+        if _NEGATION_RE.search(p):
+            continue
+        p = _TIME_RE.sub(" ", _DOSE_RE.sub(" ", p))
+        whole = norm_key(p)
+        if whole in _NON_DRUG_KEYS or (whole and _NON_DRUG_RE.search(p)):   # e.g. "incomplete freund's adjuvant"
+            continue
+        p = _LONE_T_RE.sub(" ", _FORM_WORDS.sub(" ", p))
         p = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\-' ]", " ", p)).strip(" -")
         k = norm_key(p)
         if _is_drug_key(k, p):
@@ -259,16 +335,35 @@ def drug_keys(row, alias: dict | None = None) -> set:
 
 
 def condition_keys(row) -> set:
-    """Specific condition terms (MeSH, else raw condition text), without generic terms like 'Neoplasms'."""
+    """Specific condition terms (MeSH, else raw condition text), without generic terms like 'Neoplasms' or
+    organ-system terms like 'Gastrointestinal Neoplasms' (v2)."""
     terms = _lower_set(row.get("conditions_mesh_terms")) or _lower_set(row.get("conditions"))
     return {t for t in terms if t not in GENERIC_CONDITION_TERMS}
 
 
-def is_oncology(row) -> bool:
+def _is_oncology_v1(row) -> bool:
+    """The frozen run's rule: any MeSH term or ancestor containing "neoplasm" (kept for the v1 vs v2 report)."""
     anc = _lower_set(row.get("condition_ancestors")) | _lower_set(row.get("conditions_mesh_terms"))
     if anc:
         return "neoplasms" in anc or any("neoplasm" in a for a in anc)
-    return any(_ONCOLOGY_RE.search(str(c)) for c in (row.get("conditions") or []))   # no MeSH: keyword fallback
+    return any(_ONCOLOGY_RE.search(str(c)) for c in (row.get("conditions") or []))
+
+
+def is_oncology(row) -> bool:
+    """A real cancer condition: a MeSH term or ancestor under a cancer branch of Neoplasms (ONCOLOGY_ANCHORS), or a
+    cancer word in the trial's own condition text or MeSH terms. Reaching "Neoplasms" only through Cysts,
+    Hamartoma, Tumor Virus Infections or Paraneoplastic Syndromes doesn't count."""
+    terms = _lower_set(row.get("conditions_mesh_terms"))
+    anc = _lower_set(row.get("condition_ancestors")) | terms
+    if anc & ONCOLOGY_ANCHORS:
+        return True
+    text = list(terms) + [str(c) for c in (row.get("conditions") if isinstance(row.get("conditions"), (list, tuple, np.ndarray)) else [])]
+    return any(_ONCOLOGY_RE.search(t) for t in text)
+
+
+def _not_supportive(df) -> np.ndarray:
+    purpose = df["primary_purpose"] if "primary_purpose" in df else pd.Series("", index=df.index)
+    return ~purpose.fillna("").str.strip().str.lower().isin(SUPPORTIVE_PURPOSES).to_numpy()
 
 
 def _has_drug(types) -> bool:
@@ -281,10 +376,10 @@ def _end_date(df):
 
 
 def cohort(trials: pd.DataFrame, start_year=2005, end_year=2019, include_phase12=True,
-           horizon_years=7, as_of=None, return_funnel=False):
-    """Phase 2 (+ Phase 1/2) oncology drug/biologic trials with a final status that finished in the window,
-    and that started at least `horizon_years` before `as_of` (default: today), so every trial has had the
-    full window to reach Phase 3."""
+           horizon_years=7, as_of=None, return_funnel=False, min_start_year=MIN_START_YEAR):
+    """Phase 2 (+ Phase 1/2) oncology drug/biologic treatment trials (not supportive care) with a final status
+    that finished in the window, started in `min_start_year` or later, and started at least `horizon_years`
+    before `as_of` (default: today), so every trial has had the full window to reach Phase 3."""
     phases = COHORT_PHASES if include_phase12 else ("Phase 2",)
     as_of = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.today().normalize()
     end = _end_date(trials)
@@ -293,10 +388,14 @@ def cohort(trials: pd.DataFrame, start_year=2005, end_year=2019, include_phase12
         ("Phase 2" + (" or Phase 1/2" if include_phase12 else ""), trials["phase"].isin(phases).to_numpy()),
         ("drug or biologic intervention", trials["intervention_types"].map(_has_drug).to_numpy(dtype=bool)),
         ("oncology condition", None),          # computed only on rows still in the cohort (speed)
+        ("not supportive care", _not_supportive(trials)),
         ("final status (completed, terminated, withdrawn)", trials["overall_status"].isin(FINAL_STATUSES).to_numpy()),
         (f"finished {start_year}-{end_year}",
          (end.dt.year.between(start_year, end_year) & trials["start_date"].notna()).to_numpy(dtype=bool)),
     ]
+    if min_start_year:
+        steps.append((f"started {min_start_year} or later",
+                      (trials["start_date"].dt.year >= min_start_year).fillna(False).to_numpy(dtype=bool)))
     if horizon_years:
         cutoff = as_of - pd.DateOffset(years=horizon_years)
         steps.append((f"started at least {horizon_years} years before {as_of.date()}",
@@ -315,9 +414,9 @@ def cohort(trials: pd.DataFrame, start_year=2005, end_year=2019, include_phase12
 
 
 def evidence_trials(trials: pd.DataFrame) -> pd.DataFrame:
-    """Phase 3 and Phase 2/3 oncology drug trials (any status) used as evidence of advancing."""
+    """Phase 3 and Phase 2/3 oncology drug treatment trials (any status, not supportive care): evidence of advancing."""
     m = (trials["phase"].isin(EVIDENCE_PHASES) & trials["intervention_types"].map(_has_drug)
-         & trials["start_date"].notna())
+         & trials["start_date"].notna() & _not_supportive(trials))
     ev = trials[m]
     return ev[ev.apply(is_oncology, axis=1)].copy()
 
@@ -370,19 +469,20 @@ def progression_labels(trials: pd.DataFrame, cohort_df: pd.DataFrame | None = No
             continue
         hits = [e for k in new for e in index.get(k, []) if e[0] > start and e[2] != r["nctid"] and (e[1] & conds)]
         first = min(hits, key=lambda e: e[0]) if hits else None
+        shared = "; ".join(sorted(first[1] & conds)) if first else None
         in_time = first is not None and (horizon is None or first[0] <= start + horizon)
         reason = "advanced_to_phase3" if in_time else ("advanced_after_horizon" if first else "no_later_phase3")
         rows.append(dict(
             nctid=r["nctid"], label=1 if in_time else 0, label_reason=reason,
-            matched_phase3_nct=first[2] if first else None,
+            matched_phase3_nct=first[2] if first else None, matched_condition=shared,
             years_to_phase3=round((first[0] - start).days / 365.25, 1) if first else np.nan,
             new_drugs="; ".join(sorted(new)), background_drugs="; ".join(sorted(bg))))
 
     out = pd.DataFrame(rows)
     out["label_source"] = "progression"
     out = out.merge(co[["nctid", "is_phase12"]], on="nctid", how="left")
-    cols = ["nctid", "label", "label_source", "label_reason", "matched_phase3_nct", "years_to_phase3",
-            "new_drugs", "background_drugs", "is_phase12"]
+    cols = ["nctid", "label", "label_source", "label_reason", "matched_phase3_nct", "matched_condition",
+            "years_to_phase3", "new_drugs", "background_drugs", "is_phase12"]
     return out.reindex(columns=cols)
 
 
@@ -493,3 +593,40 @@ def handcheck_sample(lab: pd.DataFrame, trials: pd.DataFrame, n_pos=15, n_neg=15
             "background_drugs", "matched_phase3_nct", "phase3_link", "years_to_phase3", "lead_sponsor",
             "overall_status", "correct (y/n)", "error type", "notes"]
     return out[[c for c in keep if c and c in out]]
+
+
+def compare_versions(trials: pd.DataFrame, old: pd.DataFrame, new: pd.DataFrame) -> dict:
+    """What changed between two label files (e.g. frozen v1 vs v2), and why trials left the cohort.
+
+    Returns transitions (old outcome x new outcome counts), changed (one row per trial whose outcome changed,
+    with the reason it left the cohort if it did) and a short summary.
+    """
+    def outcome(df):
+        return df.set_index("nctid").apply(
+            lambda r: "excluded" if pd.isna(r["label"]) else ("advanced" if r["label"] == 1 else "did not advance"), axis=1)
+    o, n = outcome(old), outcome(new)
+    ids = o.index.union(n.index)
+    t = pd.DataFrame({"old": o.reindex(ids).fillna("not in cohort"), "new": n.reindex(ids).fillna("not in cohort")})
+    tr = trials.set_index("nctid").reindex(ids)
+
+    def why_left(nct):
+        r = tr.loc[nct]
+        if str(r.get("primary_purpose", "")).strip().lower() in SUPPORTIVE_PURPOSES:
+            return "supportive care"
+        if pd.notna(r.get("start_date")) and r["start_date"].year < MIN_START_YEAR:
+            return f"started before {MIN_START_YEAR}"
+        if not is_oncology(r):
+            return "not cancer (v2 oncology rule)"
+        return "other"
+    t["why_left_cohort"] = [why_left(i) if t.loc[i, "new"] == "not in cohort" else "" for i in ids]
+    changed = t[t.old != t.new].join(tr[["brief_title", "conditions"]])
+    cols = ["new_drugs", "background_drugs", "matched_phase3_nct", "label_reason"]
+    changed = changed.join(old.set_index("nctid")[[c for c in cols if c in old]].add_prefix("old_")).join(
+        new.set_index("nctid")[[c for c in cols if c in new]].add_prefix("new_"))
+    trans = pd.crosstab(t.old, t.new, margins=True)
+    lab_o, lab_n = old.label.dropna(), new.label.dropna()
+    summary = {"old_labeled": int(len(lab_o)), "old_rate": round(float(lab_o.mean()), 3),
+               "new_labeled": int(len(lab_n)), "new_rate": round(float(lab_n.mean()), 3),
+               "left_cohort_by_reason": t[t.why_left_cohort != ""].why_left_cohort.value_counts().to_dict(),
+               "old_positives_now": t[t.old == "advanced"].new.value_counts().to_dict()}
+    return {"transitions": trans, "changed": changed.reset_index().rename(columns={"index": "nctid"}), "summary": summary}
