@@ -1,0 +1,13 @@
+{
+  "labels": "progression",
+  "label_dir": "labels_v2",
+  "test_start_year": 2013,
+  "drop_features": [],
+  "history": true,
+  "best_model": "random_forest",
+  "scoring": "average_precision",
+  "n_train": 4094,
+  "n_test": 1477,
+  "train_rate": 0.13238886174890083,
+  "test_rate": 0.10223425863236289
+}

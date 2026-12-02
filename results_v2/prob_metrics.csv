@@ -1,0 +1,8 @@
+model,cv_score,pr_auc,pr_auc_lift,roc_auc,brier,mean_pred,test_rate
+base_rate,,0.102,1.0,0.5,0.093,0.132,0.102
+logreg,0.353,0.292,2.857,0.729,0.084,0.081,0.102
+random_forest,0.373,0.268,2.621,0.748,0.088,0.158,0.102
+grad_boost,0.347,0.261,2.55,0.732,0.088,0.149,0.102
+phase_baseline,,0.103,1.011,0.506,0.093,0.133,0.102
+random_forest_platt,,0.276,2.696,0.753,0.088,0.16,0.102
+random_forest_isotonic,,0.269,2.627,0.751,0.091,0.162,0.102

@@ -1,0 +1,7 @@
+features,model,pr_auc,roc_auc,brier
+no enrollment,base_rate,0.102,0.5,0.093
+no enrollment,logreg,0.292,0.729,0.084
+no enrollment,random_forest,0.268,0.748,0.088
++ actual enrollment (leaky),base_rate,0.102,0.5,0.093
++ actual enrollment (leaky),logreg,0.336,0.738,0.082
++ actual enrollment (leaky),random_forest,0.314,0.755,0.086
